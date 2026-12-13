@@ -272,6 +272,35 @@
     if (risposta === "si" || risposta === "nonso") return mancanti;
     return mancanti.length ? mancanti : ["domanda senza risposta"];
   }
+  /**
+   * (N73) Che verde è: "pieno" se i cartelli vicini sono stati LETTI; "dichiarato" se è acceso solo
+   * dal «NO» alla domanda (si disegna diverso: ✓ dichiarato); null se non è verde.
+   */
+  function tipoVerde(risposta, mancanti) {
+    if (!mancanti.length && risposta != null) return "pieno";
+    if (risposta === "no") return "dichiarato";
+    return null;
+  }
+  /**
+   * (W) Lato del QR non certo (etichette vecchie: 35 mm invece di ~33): da −15 % a +6 %.
+   * L'errore di profondità nel caso peggiore, da aggiungere alla fascia.
+   */
+  function erroreLato(distanza, meno, piu) {
+    const m = meno == null ? 0.15 : meno, p = piu == null ? 0.06 : piu;
+    return distanza * Math.max(m, p);
+  }
+  /** (X) Il risultato di jsQR sul ritaglio del QR → versione vista (punteggio 1 se letto, 0 se no). */
+  const versioneDaJsqr = (r) => (r && Number.isInteger(r.version) ? { versione: r.version, punteggio: 1 } : { versione: null, punteggio: 0 });
+  /** (X) Il ritaglio del QR (con 15 % di margine bianco attorno) dentro l'immagine. */
+  function ritaglioQr(angoli, w, h) {
+    const xs = angoli.map((a) => a.x), ys = angoli.map((a) => a.y);
+    const lato = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    const m = Math.ceil(lato * 0.15);
+    const x0 = Math.max(0, Math.floor(Math.min(...xs)) - m), y0 = Math.max(0, Math.floor(Math.min(...ys)) - m);
+    const x1 = Math.min(w, Math.ceil(Math.max(...xs)) + m), y1 = Math.min(h, Math.ceil(Math.max(...ys)) + m);
+    return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
+  }
+
   /** (N70) Su un pallino di serie: quante parti viste su quante. */
   const testoSerie = (viste, totale) => `${viste} di ${totale == null ? "?" : totale} viste`;
 
@@ -524,5 +553,6 @@
     unisciLettura, togliDoppioni, decidiVerso,
     latoApparentePx, focalePx, stimaErrore, confrontaProfondita, coloreSerie, latiQr62, erroreCedimento, viciniMancanti,
     omografiaQuadrato, versioneDaImmagine, controllaVersione, viciniDaControllare, testoSerie,
+    tipoVerde, erroreLato, versioneDaJsqr, ritaglioQr,
   };
 });

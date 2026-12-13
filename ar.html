@@ -113,6 +113,9 @@ body.in-2d #video { display: block; }
 .pallino.dettagli .scheda { display: block; }
 .pallino .scheda b { display: block; font: 800 14px/1.2 var(--mono); }
 .pallino .scheda span { display: block; } .pallino .scheda i { display: block; color: var(--tenue); font-style: normal; font-size: 12px; }
+/* (N73) verde DICHIARATO (dal «NO» alla domanda): segno vuoto tratteggiato, diverso dal verde pieno */
+.pallino.dichiarato .segno { background: rgba(10,14,20,.85); color: #86EFAC; border: 2px dashed #86EFAC; }
+.pallino.dichiarato .sfera { border-style: dashed; }
 .pallino.a-bordo { opacity: .8; } .pallino.a-bordo .sfera { border-style: dashed; }
 .pallino.lampo .sfera { box-shadow: 0 0 0 6px rgba(255,255,255,.8), 0 4px 12px rgba(var(--alone), .6); }
 .pallino[data-stato=verde] { --c1: #6EE7A0; --c2: #16A34A; --c3: #0B5D2A; --bordo: #86EFAC; --alone: 22, 163, 74; --ombra: 6, 60, 26; }
@@ -222,6 +225,7 @@ body.in-2d #video { display: block; }
   const casi = [
     ["cobalto", "", "da verificare: il recinto del suo segnaposto non è ancora stato inquadrato"],
     ["verde", "✓", "dentro il recinto del SUO segnaposto (e i cartelli vicini sono stati letti)"],
+    ["verde dichiarato", "✓", "verde «dichiarato»: acceso solo dal tuo NO alla domanda sui vicini"],
     ["rosso", "!", "fuori dal suo recinto, o dentro il recinto di un altro segnaposto"],
     ["giallo", "?", "da confermare: sul confine, piazzole sovrapposte, profondità incerta, vicini non letti"],
     ["grigio", "", "tracciamento perso (o pezzo non in tabella)"],
@@ -230,7 +234,7 @@ body.in-2d #video { display: block; }
   const l = document.getElementById("legenda");
   for (const [stato, segno, testo] of casi) {
     const d = document.createElement("div");
-    d.className = "pallino"; d.dataset.stato = stato;
+    d.className = "pallino" + (stato === "verde dichiarato" ? " dichiarato" : ""); d.dataset.stato = stato.split(" ")[0];
     d.innerHTML = '<div class="alone"></div><div class="sfera"></div><div class="riflesso"></div><div class="numero" data-lung="2">53</div><div class="segno">' + segno + '</div>';
     d.style.margin = "8px";
     const t = document.createElement("div"); t.textContent = testo;

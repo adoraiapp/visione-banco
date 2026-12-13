@@ -37,6 +37,12 @@
 
   // ───────────────────────── il lettore di QR ─────────────────────────
   const RISERVA_URL = "https://cdn.jsdelivr.net/npm/barcode-detector@3.2.3/dist/iife/ponyfill.js";
+  const JSQR_URL = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"; // la stessa di iBOM (desktop/package.json)
+  const caricaScript = (src) => new Promise((ok, no) => {
+    const s = document.createElement("script");
+    s.src = src; s.crossOrigin = "anonymous"; s.onload = ok; s.onerror = () => no(new Error("non caricato: " + src));
+    document.head.appendChild(s);
+  });
   async function preparaLettore() {
     if ("BarcodeDetector" in window) {
       try {
@@ -341,6 +347,13 @@
     const i = (yi * img.width + xi) * 4;
     return (img.data[i] + img.data[i + 1] + img.data[i + 2]) / 3;
   };
+  function jsqrSulRitaglio(img, angoli) {
+    const r = G.ritaglioQr(angoli, img.width, img.height);
+    if (r.w < 21 || r.h < 21) return null;
+    const pezzo = new Uint8ClampedArray(r.w * r.h * 4);
+    for (let y = 0; y < r.h; y++) pezzo.set(img.data.subarray(((r.y + y) * img.width + r.x) * 4, ((r.y + y) * img.width + r.x + r.w) * 4), y * r.w * 4);
+    try { return window.jsQR(pezzo, r.w, r.h, { inversionAttempts: "dontInvert" }); } catch (e) { return null; }
+  }
   async function analizza(lettura, foto) {
     let ris = [];
     try { ris = await lettore.detect(lettura.img); } catch (e) { ris = []; }
@@ -364,9 +377,12 @@
       if (!dQr || dQr > 15) continue;
       const posQr = G.somma(raggio.origine, G.scala(raggio.direzione, dQr));
       // (N72) la versione vista nell'immagine contro quella attesa (rifatta dal testo / dal generatore)
-      const vista = G.versioneDaImmagine(l.angoli, luceDi(lettura.img));
+      // (X) con jsQR (la libreria di iBOM) sul solo ritaglio del QR, una volta per pallino
       const vAttesa = info.tipo === "segnaposto" ? D.VERSIONE_CARTELLO : info.pezzo ? info.pezzo.versione : null;
-      const ctrlV = G.controllaVersione(vAttesa, vista);
+      const giaBuono = info.tipo === "pezzo" && pezzi.some((p) => p.testo === info.testo && p.versioneNonTorna === null && p.pos && G.lunghezza(G.diff(p.pos, G.somma(raggio.origine, G.scala(raggio.direzione, dQr)))) <= S.sogliaUnione);
+      const ctrlV = giaBuono ? { ok: true, motivo: "" }
+        : window.jsQR ? G.controllaVersione(vAttesa, G.versioneDaJsqr(jsqrSulRitaglio(lettura.img, l.angoli)))
+          : { ok: false, motivo: "jsQR non caricato: versione del QR non verificata" };
       const attesa = { tipo: info.tipo, info, raggio, dQr, posQr, camPos: raggio.origine, fotogrammi: 0, sorgente: null, versione: ctrlV };
       if (funzioni.hit) {
         const o = raggio.origine, d = raggio.direzione;
@@ -412,6 +428,7 @@
       p.dist = a.dQr; p.incerta = prof.incerta; p.controllo = prof.controllo;
       p.motivoIncerta = prof.controllo === "assente" ? "hit-test senza risposta: da confermare" : undefined;
       p.latoIgnoto = !(a.info.pezzo && a.info.pezzo.latoMm);
+      p.latoCerto = !p.latoIgnoto; // i QR finti hanno il lato vero (dal generatore)
       p.versioneNonTorna = a.versione.ok ? null : a.versione.motivo;
       await aggancia(p, a.posQr, frame);
       return;
@@ -573,6 +590,8 @@
       const opz = {
         fascia: S.fascia, tracciato: !!ctx && tracciato, profonditaIncerta: p.incerta, motivoIncerta: p.motivoIncerta,
         latoIgnoto: p.latoIgnoto, doppio: p.doppio, versioneNonTorna: p.versioneNonTorna,
+        // (W) lato del QR non certo (−15 % / +6 %): il caso peggiore entra nella fascia
+        fasciaExtra: p.latoCerto ? 0 : G.erroreLato(p.dist || 0),
       };
       let st = G.statoPezzo(seg, p.pos || [0, 0, 0], ctx ? ctx.recinti : {}, opz);
       if (st.stato === "verde") {
@@ -581,6 +600,8 @@
         const mancanti = G.viciniMancanti(seg, recMio, letti, D.SEGNAPOSTI, Math.max(S.L, S.P) + S.fascia);
         const vicini = G.viciniDaControllare(risposte[seg], mancanti);
         if (vicini.length) st = G.statoPezzo(seg, p.pos, ctx.recinti, Object.assign({}, opz, { viciniMancanti: vicini }));
+        else if (G.tipoVerde(risposte[seg], mancanti) === "dichiarato")
+          st = Object.assign({}, st, { dichiarato: true, motivo: `${st.motivo} · ✓ dichiarato (hai risposto NO: nessun altro segnaposto entro 4 m)` });
       }
       stati.set(p, st);
     }
@@ -601,6 +622,7 @@
       const pr = G.proiettaSuSchermo(p.pos, ctx.view.transform.inverse.matrix, ctx.view.projectionMatrix, W, H);
       const b = G.aBordo(pr, W, H, 30);
       p.el.style.display = "";
+      p.el.classList.toggle("dichiarato", !!st.dichiarato);
       disegnaPallino(p.el, { x: b.x, y: b.y, aBordo: b.aBordo, stato: st.stato, numero: p.pezzo ? p.pezzo.segnaposto : "?", segno: st.segno, scheda: schedaDi(p, st) });
       p.el.classList.toggle("lampo", !!p.lampo && performance.now() - p.lampo < 600);
     }
@@ -633,7 +655,7 @@
     try {
       flusso = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
     } catch (e) {
-      fisso("Non riesco ad aprire la fotocamera: " + e.message + ". Controlla il permesso della fotocamera per questa pagina.");
+      fisso((motivo ? motivo + " " : "") + "Non riesco ad aprire la fotocamera: " + e.message + ". Controlla il permesso della fotocamera per questa pagina.");
       return;
     }
     const v = $("video");
@@ -715,6 +737,11 @@
     righe.push(ar ? ["si", "Realtà aumentata (WebXR immersive-ar): sì"] : ["no", "Questo telefono non ha ARCore (o il browser non fa la realtà aumentata): userò il modo 2D senza aggancio."]);
     const cam = typeof XRWebGLBinding !== "undefined" && "getCameraImage" in XRWebGLBinding.prototype;
     if (ar) righe.push(cam ? ["si", "Fotocamera alla realtà aumentata (camera-access): il browser la conosce"] : ["no", "Questo browser non dà la fotocamera alla realtà aumentata (camera-access): userò il modo 2D."]);
+    if (ar && cam) {
+      // (X) jsQR solo se serve (in AR, per la versione del QR) e PRIMA della sessione: dopo, niente rete
+      try { await caricaScript(JSQR_URL); righe.push(["si", "jsQR 1.4.0 (controllo della versione del QR): caricato"]); }
+      catch (e) { righe.push(["no", "jsQR non caricato: i pallini resteranno gialli (versione non verificata)"]); }
+    }
     try { await preparaLettore(); righe.push(["si", `Lettore di QR: ${nomeLettore}`]); }
     catch (e) { righe.push(["no", "Lettore di QR assente e riserva non caricata: " + e.message]); }
     $("supporto").innerHTML = righe.map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join("");

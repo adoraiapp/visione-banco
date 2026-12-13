@@ -133,6 +133,18 @@ function controlli(G, D) {
   ok(G.viciniDaControllare("si", ["54"]).join() === "54" && G.viciniDaControllare("nonso", ["54"]).join() === "54", "SÌ / NON SO: restano da controllare");
   ok(G.viciniDaControllare("si", []).length === 0, "SÌ, ma i loro cartelli letti: a posto");
   ok(G.viciniDaControllare(null, []).length === 1, "senza risposta: giallo anche se non manca nessuno");
+  // (N73) verde dichiarato
+  ok(G.tipoVerde("no", ["54"]) === "dichiarato", "verde acceso solo dal NO: ✓ dichiarato");
+  ok(G.tipoVerde("si", []) === "pieno" && G.tipoVerde("no", []) === "pieno", "vicini letti davvero: verde pieno");
+  ok(G.tipoVerde("nonso", ["54"]) === null, "NON SO con vicini mancanti: niente verde");
+  // (W) lato incerto −15 % / +6 %: caso peggiore
+  ok(vicino(G.erroreLato(2), 0.3), "a 2 m il lato incerto vale 30 cm di fascia in più");
+  // (X) jsQR
+  ok(G.versioneDaJsqr({ version: 7 }).versione === 7 && G.versioneDaJsqr(null).punteggio === 0, "jsQR: versione letta / non letta");
+  ok(!G.controllaVersione(7, G.versioneDaJsqr(null)).ok, "jsQR non legge il ritaglio: giallo");
+  const rt = G.ritaglioQr([{ x: 100, y: 100 }, { x: 200, y: 100 }, { x: 200, y: 200 }, { x: 100, y: 200 }], 1000, 1000);
+  ok(rt.x === 85 && rt.w === 130, "il ritaglio tiene il 15 % di bianco attorno");
+  ok(G.ritaglioQr([{ x: 2, y: 2 }, { x: 50, y: 2 }, { x: 50, y: 50 }, { x: 2, y: 50 }], 40, 40).w === 40, "il ritaglio non esce dall'immagine");
   // (N70) serie
   ok(G.testoSerie(3, 10) === "3 di 10 viste" && G.testoSerie(2, null) === "2 di ? viste", "serie: «3 di 10 viste»");
   // (N72) la versione del QR
@@ -217,6 +229,10 @@ const GUASTI = {
   "vicino senza piazzola creduto lontano (N64)": { viciniMancanti: (n, rec, letti, u, lim) => u.filter((k) => String(k) !== String(n) && !letti[String(k)]).map(String) },
   "hit-test muto creduto (N66)": { confrontaProfondita: (a, b, s) => (b == null ? { incerta: false, controllo: "assente" } : G0.confrontaProfondita(a, b, s)) },
   "lato in decimi senza i punti della stampante (giro 12)": { latiQr62: (m) => { const l = G0.latiQr62(m); return { ...l, pieno: l.decimi.pieno / 10, ridotto: l.decimi.ridotto / 10, minimo: l.decimi.minimo / 10 }; } },
+  "verde dichiarato preso per pieno (N73)": { tipoVerde: (r, m) => (r === "no" || !m.length ? "pieno" : null) },
+  "lato incerto senza caso peggiore (W)": { erroreLato: (d) => d * 0.06 },
+  "jsQR muto preso per buono (X)": { versioneDaJsqr: (r) => ({ versione: r ? r.version : 7, punteggio: 1 }) },
+  "ritaglio senza margine (X)": { ritaglioQr: (a, w, h) => { const xs = a.map((p) => p.x), ys = a.map((p) => p.y); return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) }; } },
   "domanda sui vicini saltata (N69)": { viciniDaControllare: () => [] },
   "NON SO preso per NO (N69)": { viciniDaControllare: (r, m) => (r === "nonso" ? [] : G0.viciniDaControllare(r, m)) },
   "serie senza il conto delle viste (N70)": { testoSerie: (v) => `${v} viste` },
@@ -277,6 +293,23 @@ test("(N72) la versione si ricava dall'immagine di un QR finto (prospettiva)", (
     assert.ok(!G0.controllaVersione(attesa + 1, vista).ok);
   }
   assert.ok(D0.PEZZI.FINTO0001.versione === 7 && D0.VERSIONE_CARTELLO === 1);
+});
+
+test("(X) jsQR legge la versione dal ritaglio di un QR finto", (t) => {
+  let QRCode, jsQR;
+  try { QRCode = require(process.env.QRCODE_PATH || "qrcode"); jsQR = require(process.env.JSQR_PATH || "jsqr"); } catch { return t.skip("qrcode/jsqr non installati"); }
+  const q = QRCode.create("https://filo.gravaix.com/#/s/i/00_0000%2FFINTO0001_A%2310?g=1", { errorCorrectionLevel: "H" });
+  const N = q.modules.size, px = 4, W = 400, H = 300, ox = 60, oy = 40;
+  const img = new Uint8ClampedArray(W * H * 4).fill(255);
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (q.modules.data[r * N + c])
+    for (let y = 0; y < px; y++) for (let x = 0; x < px; x++) { const i = ((oy + r * px + y) * W + ox + c * px + x) * 4; img[i] = img[i + 1] = img[i + 2] = 0; }
+  const L = N * px;
+  const rt = G0.ritaglioQr([{ x: ox, y: oy }, { x: ox + L, y: oy }, { x: ox + L, y: oy + L }, { x: ox, y: oy + L }], W, H);
+  const pezzo = new Uint8ClampedArray(rt.w * rt.h * 4);
+  for (let y = 0; y < rt.h; y++) pezzo.set(img.subarray(((rt.y + y) * W + rt.x) * 4, ((rt.y + y) * W + rt.x + rt.w) * 4), y * rt.w * 4);
+  const v = G0.versioneDaJsqr(jsQR(pezzo, rt.w, rt.h, { inversionAttempts: "dontInvert" }));
+  assert.strictEqual(v.versione, 7);
+  assert.ok(G0.controllaVersione(D0.PEZZI.FINTO0001.versione, v).ok);
 });
 
 test("nessuna rete e nessuna ancora persistente/cloud nel codice della sessione (critico 7)", () => {
