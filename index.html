@@ -1,0 +1,830 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Banco visione V0</title>
+<!--
+  👁️ PIANO V · V0 — IL BANCO DI PROVA (13/12/2026). Fuori da iBOM: nessun deploy, nessun dato al server.
+  Una pagina sola. Legge SOLO i QR col lettore del telefono (BarcodeDetector). Se il lettore manca lo dice;
+  a richiesta carica la riserva zxing (barcode-detector@3.2.3 da cdn.jsdelivr.net, unica rete della pagina).
+  I risultati restano nel telefono (memoria del browser) finché non li copi tu.
+  I codici VERI non si registrano mai: nella tabella vanno solo i codici FINTI (FINTO…, FNT…, FAKE…, RECINTO-FINTO…).
+-->
+<style>
+:root {
+  --sfondo: #0b0d10; --pannello: #151a21; --riga: #232b36; --testo: #f2f5f8; --tenue: #9aa7b5;
+  --verde: #20c060; --rosso: #ff3b30; --giallo: #ffc400; --blu: #3d8bff;
+  --tasto: max(12mm, 56px);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--sfondo); color: var(--testo);
+  font: 18px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+button, select, input { font: inherit; color: inherit; }
+button { min-height: var(--tasto); min-width: var(--tasto); padding: 6px 14px; border-radius: 12px;
+  border: 2px solid #3a4655; background: #1e2631; font-weight: 700; touch-action: manipulation; }
+button.si { background: var(--blu); border-color: var(--blu); color: #fff; }
+button.grande { font-size: 22px; width: 100%; }
+button:disabled { opacity: .4; }
+select, input[type=text], input[type=number] { min-height: var(--tasto); border-radius: 12px; border: 2px solid #3a4655;
+  background: #0f141a; padding: 4px 10px; width: 100%; font-size: 20px; }
+#scena { position: fixed; inset: 0; background: #000; }
+#video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+#sopra { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#testa { position: absolute; left: 0; right: 0; top: 0; display: flex; flex-direction: column; }
+#numeri { padding: max(6px, env(safe-area-inset-top)) 4px 4px;
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; background: rgba(0,0,0,.62); }
+.num { text-align: center; min-width: 0; }
+.num b { display: block; font-size: 26px; line-height: 1.05; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
+.num span { display: block; font-size: 12px; color: var(--tenue); white-space: nowrap; }
+#stato { padding: 3px 8px; font-size: 14px; background: rgba(0,0,0,.5); }
+#avvisi { padding: 4px 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.avviso { background: var(--rosso); color: #fff; font-weight: 800; padding: 8px 12px; border-radius: 10px; font-size: 18px; }
+.avviso.giallo { background: var(--giallo); color: #000; }
+#assente { position: absolute; inset: 30% 6% auto; background: var(--rosso); color: #fff; padding: 18px; border-radius: 16px;
+  text-align: center; font-size: 30px; font-weight: 900; display: none; }
+#assente small { display: block; font-size: 17px; font-weight: 600; margin: 8px 0 12px; }
+#barra { position: absolute; left: 0; right: 0; bottom: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+  padding: 6px 6px max(6px, env(safe-area-inset-bottom)); background: rgba(0,0,0,.7); }
+#foglio { position: absolute; left: 0; right: 0; bottom: calc(var(--tasto) + 18px); max-height: 62vh; overflow-y: auto;
+  background: var(--pannello); border-top: 3px solid var(--blu); border-radius: 16px 16px 0 0; padding: 10px 10px 16px; display: none; }
+#foglio.aperto { display: block; }
+.sez { display: none; } .sez.vista { display: block; }
+h2 { font-size: 20px; margin: 14px 0 6px; } h2:first-child { margin-top: 2px; }
+.fila { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.fila > button { flex: 1 1 auto; }
+.nota { color: var(--tenue); font-size: 15px; margin: 2px 0 8px; }
+.rosso { color: var(--rosso); font-weight: 800; } .verde { color: var(--verde); font-weight: 800; } .giallo { color: var(--giallo); font-weight: 800; }
+pre { white-space: pre-wrap; word-break: break-word; font-size: 13px; background: #0f141a; padding: 8px; border-radius: 8px; margin: 4px 0; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+td, th { border-bottom: 1px solid var(--riga); padding: 4px; vertical-align: top; text-align: left; }
+tr.rossa td { background: rgba(255,59,48,.18); }
+.campo { margin-bottom: 8px; } .campo label { display: block; font-size: 15px; color: var(--tenue); margin-bottom: 3px; }
+#tocco { position: fixed; inset: 0; background: #fff; display: none; z-index: 5; }
+#tocco .bersaglio { position: absolute; background: #ccc; border: 1px solid #888; }
+#tocco .bersaglio.questo { background: #000; }
+#tocco .info { position: absolute; left: 0; right: 0; top: 0; padding: 10px; color: #000; font-weight: 800; font-size: 22px; text-align: center; }
+</style>
+</head>
+<body>
+<div id="scena">
+  <video id="video" playsinline muted autoplay></video>
+  <canvas id="sopra"></canvas>
+  <div id="testa">
+  <div id="numeri">
+    <div class="num"><b id="nQr">–</b><span>QR insieme</span></div>
+    <div class="num"><b id="nMs">–</b><span>ms al giro</span></div>
+    <div class="num"><b id="nGiri">–</b><span>giri al s</span></div>
+    <div class="num"><b id="nBatt">–</b><span>batteria</span></div>
+    <div class="num"><b id="nMin">–/–</b><span>min 1 / 30</span></div>
+  </div>
+  <div id="stato">Avvio…</div>
+  <div id="avvisi"></div>
+  </div>
+  <div id="assente">LETTORE ASSENTE
+    <small>Questo browser non ha il lettore di QR (BarcodeDetector). Sul Blackview, con Chrome, di solito c'è.</small>
+    <button class="si grande" id="tastoRiserva">Carica la riserva (zxing) da internet</button>
+  </div>
+  <div id="foglio">
+    <!-- LEVE -->
+    <div class="sez" id="sezLeve">
+      <h2>(a) Risoluzione</h2>
+      <div class="fila" data-scelta="ris"><button data-v="720p">720p</button><button data-v="1080p">1080p</button><button data-v="4K">4K</button></div>
+      <div id="risInfo" class="nota"></div>
+      <h2>(a) Modo di lettura</h2>
+      <div class="fila" data-scelta="modo"><button data-v="canvas">tela</button><button data-v="video">video</button><button data-v="worker">Worker</button></div>
+      <div class="nota">tela = detect(canvas) come oggi · video = detect(video) (coi tasselli: ritagli ImageBitmap) · Worker = ImageBitmap letto in un Worker</div>
+      <div id="workerInfo" class="nota"></div>
+      <h2>(b) Fuoco</h2>
+      <div class="fila" data-scelta="fuoco"><button data-v="continuo">continuo</button><button data-v="lontano">fisso lontano</button></div>
+      <h2>(b) Zoom</h2>
+      <div class="fila" data-scelta="zoom"><button data-v="1">1×</button><button data-v="2">2×</button></div>
+      <div id="zoomInfo" class="nota"></div>
+      <h2>(c) Tasselli</h2>
+      <div class="fila" data-scelta="tasselli"><button data-v="1">1×1</button><button data-v="2">2×2</button><button data-v="3">3×3</button></div>
+      <div id="tassInfo" class="nota"></div>
+      <h2>(d) Formati</h2>
+      <div class="fila" data-scelta="formati"><button data-v="qr">solo QR</button><button data-v="piu">QR + 3 formati</button><button data-v="dm">QR + DataMatrix</button></div>
+      <div id="formInfo" class="nota"></div>
+      <h2>(e) Torcia ed esposizione</h2>
+      <div class="fila" data-scelta="torcia"><button data-v="no">torcia spenta</button><button data-v="si">torcia accesa</button></div>
+      <div class="fila" data-scelta="esposizione"><button data-v="auto">esposiz. auto</button><button data-v="piu">più luce</button><button data-v="meno">meno luce</button></div>
+      <h2>La combinazione del Verdetto</h2>
+      <div id="comboInfo" class="nota"></div>
+      <button class="grande" id="tastoCombo">⭐ Fissa questa come combinazione del Verdetto</button>
+      <h2>Il lettore</h2>
+      <div id="lettInfo" class="nota"></div>
+      <h2>Guasti finti (provano che il banco vede l'errore)</h2>
+      <div class="nota">Un guasto acceso finisce scritto nella riga, in rosso. Spegnili dopo la prova.</div>
+      <div class="fila" data-interruttore="g480"><button>video forzato a 480p</button></div>
+      <div class="fila" data-interruttore="gPrimo"><button>tieni solo il primo QR</button></div>
+      <div class="fila" data-interruttore="gRiserva"><button>riserva zxing anche col nativo</button></div>
+      <div class="fila" data-interruttore="gPiccoli"><button>tasselli rimpiccioliti</button></div>
+      <div class="fila" data-interruttore="gSovrZero"><button>sovrapposizione 0</button></div>
+      <div class="fila" data-interruttore="gFuocoVicino"><button>fuoco al minimo (vicino)</button></div>
+      <h2>Cosa dice la fotocamera</h2>
+      <pre id="capInfo">–</pre>
+    </div>
+    <!-- PROVA -->
+    <div class="sez" id="sezProva">
+      <h2>La prova (si compila a mano)</h2>
+      <div class="campo"><label>Misura</label><select id="fMisura"></select></div>
+      <div class="campo"><label>Scena</label>
+        <div class="fila" data-campo="fScena"><button data-v="1 etichetta">1</button><button data-v="4 etichette">4</button><button data-v="8 etichette">8</button><button data-v="come in magazzino">magazzino</button><button data-v="recinto">recinto</button></div>
+        <input type="text" id="fScena" placeholder="es. 5 scatole sullo scaffale basso"></div>
+      <div class="campo"><label>Distanza (metri, misurata col metro)</label>
+        <div class="fila" data-campo="fDist"><button data-v="0,2">0,2</button><button data-v="0,3">0,3</button><button data-v="0,5">0,5</button><button data-v="0,75">0,75</button><button data-v="1">1</button><button data-v="1,5">1,5</button><button data-v="2">2</button></div>
+        <input type="text" id="fDist" inputmode="decimal" placeholder="metri"></div>
+      <div class="campo"><label>Tipo di etichetta</label><select id="fTipo"></select></div>
+      <div class="campo"><label>Luce</label>
+        <div class="fila" data-campo="fLuce"><button data-v="normale">normale</button><button data-v="buio">buio</button><button data-v="lamiera lucida">lamiera lucida</button></div>
+        <input type="text" id="fLuce"></div>
+      <div class="campo"><label>Etichetta sporca? (M-V0.20)</label>
+        <div class="fila" data-campo="fSporco"><button data-v="pulita">pulita</button><button data-v="10%">10 %</button><button data-v="20%">20 %</button><button data-v="graffio">graffio</button><button data-v="angolo rovinato">angolo</button></div>
+        <input type="text" id="fSporco"></div>
+      <div class="campo"><label>Quanti QR inquadrati (contati a occhio)</label><input type="number" id="fAttesi" inputmode="numeric" min="0" value="1"></div>
+      <div class="campo"><label>A mano o treppiede</label>
+        <div class="fila" data-campo="fPresa"><button data-v="braccio teso">braccio teso</button><button data-v="treppiede">treppiede</button></div>
+        <input type="text" id="fPresa"></div>
+      <div class="campo"><label>Note</label><input type="text" id="fNote"></div>
+      <div class="campo"><label>Durata</label>
+        <div class="fila" data-scelta="durata"><button data-v="5">5 s</button><button data-v="10">10 s</button><button data-v="30">30 s</button></div></div>
+      <button class="si grande" id="tastoRegistra">▶ Registra la prova</button>
+      <h2>Le prove lunghe</h2>
+      <button class="grande" id="tastoLunga">⏱ Prova di 30 minuti (M-V0.19 e M-V0.4)</button>
+      <div id="lungaInfo" class="nota">Schermo acceso, telefono NON in carica, la combinazione del Verdetto.</div>
+      <button class="grande" id="tastoTocco">🧤 Prova del tocco coi guanti (M-V0.7)</button>
+    </div>
+    <!-- RISULTATI -->
+    <div class="sez" id="sezRisultati">
+      <div class="fila"><button class="si grande" id="tastoCopia">📋 Copia i risultati</button></div>
+      <div class="fila"><button class="grande" id="tastoCsv">⬇ Scarica CSV</button></div>
+      <div id="copiaInfo" class="nota"></div>
+      <div style="overflow-x:auto"><table id="tabella"></table></div>
+      <div class="fila" style="margin-top:14px"><button id="tastoSvuota">Svuota la tabella</button></div>
+    </div>
+  </div>
+  <div id="barra">
+    <button data-apri="sezLeve">⚙ Leve</button>
+    <button data-apri="sezProva">📝 Prova</button>
+    <button data-apri="sezRisultati">📋 Tabella</button>
+    <button id="tastoIntera">⛶ Intera</button>
+  </div>
+</div>
+<div id="tocco"><div class="info" id="toccoInfo"></div></div>
+
+<script>
+"use strict";
+// ───────────────────────── costanti ─────────────────────────
+const RISERVA_URL = "https://cdn.jsdelivr.net/npm/barcode-detector@3.2.3/dist/iife/ponyfill.js";
+const RIS = { "480p": [640, 480], "720p": [1280, 720], "1080p": [1920, 1080], "4K": [3840, 2160] };
+const TIPO_PIU_DIFFUSO = "62 gr="; // DV-23 (Brjan, 13/12): la 62 mm delle serie
+const TIPI = ["62 gr=", "62 g=", "100×70", "corto intero H", "corto intero Q", "corto intero M", "corto corto H", "corto corto Q", "corto corto M", "controllo", "marcatore", "misto"];
+const MISURE = [
+  ["M-V0.1", "distanza di partenza a 720p (confronto)"], ["M-V0.2", "QR insieme nello stesso fotogramma"],
+  ["M-V0.3", "giro intero con la combinazione scelta"], ["M-V0.5", "luce e metallo"],
+  ["M-V0.6", "il lettore c'è? (altri modi, Pixel)"], ["M-V0.8", "recinto: QR dei pezzi"], ["M-V0.9", "recinto: 4 angoli visti"],
+  ["M-V0.10", "DataMatrix"], ["M-V0.11", "utilità: 5 a braccio teso"], ["M-V0.12", "(a) risoluzione"],
+  ["M-V0.14", "(b) fuoco e zoom"], ["M-V0.15", "(c) tasselli"], ["M-V0.16", "(d) solo qr_code"], ["M-V0.17", "(e) torcia"],
+  ["M-V0.18", "(f) QR corto finto"], ["M-V0.20", "robustezza H/Q/M"], ["libera", "prova libera"],
+];
+// le misure che valgono solo con la combinazione del Verdetto
+const MISURE_COL_VERDETTO = ["M-V0.2", "M-V0.5", "M-V0.11"];
+const MISURE_SUL_TIPO = ["M-V0.2", "M-V0.11"];
+
+// ───────────────────────── stato ─────────────────────────
+const S = { ris: "1080p", modo: "canvas", fuoco: "continuo", zoom: "1", tasselli: "1", formati: "qr", torcia: "no", esposizione: "auto", durata: "10",
+  g480: false, gPrimo: false, gRiserva: false, gPiccoli: false, gSovrZero: false, gFuocoVicino: false };
+const $ = (id) => document.getElementById(id);
+const memoria = {
+  leggi(k, d) { try { const v = localStorage.getItem("bancoV0." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  scrivi(k, v) { try { localStorage.setItem("bancoV0." + k, JSON.stringify(v)); } catch { /* memoria chiusa: si va avanti */ } },
+};
+Object.assign(S, memoria.leggi("leve", {}));
+let righe = memoria.leggi("righe", []);
+let comboVerdetto = memoria.leggi("combo", null);
+
+let stream = null, track = null, caps = {}, impostazioni = {}, erroriVincoli = [];
+let Nativo = ("BarcodeDetector" in window) ? window.BarcodeDetector : null;
+let Riserva = null; // BarcodeDetectionAPI.BarcodeDetector (zxing), solo a richiesta
+let lettore = null, lettoreChiave = "", formatiSupportati = [];
+let worker = null, statoWorker = "non avviato", attesaWorker = null, idWorker = 0;
+let attivo = false, inCorso = false;
+const giri = []; // {t, ms, n}
+let ultimi = [], latoMaxVisto = 0, latoMaxVistoT = 0;
+let registrazione = null, lunga = null;
+let batteria = null;
+
+// ───────────────────────── lettore ─────────────────────────
+function classeLettore() {
+  if (S.gRiserva) return Riserva ? { C: Riserva, nome: "riserva zxing (forzata)" } : null;
+  if (Nativo) return { C: Nativo, nome: "nativo" };
+  if (Riserva) return { C: Riserva, nome: "riserva zxing" };
+  return null;
+}
+function formatiChiesti() {
+  if (S.formati === "qr") return ["qr_code"];
+  if (S.formati === "dm") return ["qr_code", "data_matrix"];
+  return ["qr_code", "data_matrix", "code_128", "ean_13"];
+}
+async function preparaLettore() {
+  const cl = classeLettore();
+  if (!cl) { lettore = null; return; }
+  let chiesti = formatiChiesti();
+  try { formatiSupportati = await cl.C.getSupportedFormats(); } catch { formatiSupportati = []; }
+  const tenuti = formatiSupportati.length ? chiesti.filter((f) => formatiSupportati.includes(f)) : chiesti;
+  const chiave = cl.nome + "|" + tenuti.join(",");
+  if (chiave !== lettoreChiave) {
+    lettore = new cl.C({ formats: tenuti.length ? tenuti : ["qr_code"] });
+    lettoreChiave = chiave;
+  }
+  lettore._nome = cl.nome; lettore._formati = tenuti; lettore._mancanti = chiesti.filter((f) => !tenuti.includes(f));
+}
+function caricaRiserva() {
+  return new Promise((ok, no) => {
+    if (Riserva) return ok();
+    const s = document.createElement("script");
+    s.src = RISERVA_URL; s.crossOrigin = "anonymous";
+    s.onload = () => { if (window.BarcodeDetectionAPI && window.BarcodeDetectionAPI.BarcodeDetector) { Riserva = window.BarcodeDetectionAPI.BarcodeDetector; ok(); } else no(new Error("riserva caricata ma vuota")); };
+    s.onerror = () => no(new Error("rete: la riserva non si scarica"));
+    document.head.appendChild(s);
+  });
+}
+
+// ───────────────────────── il Worker ─────────────────────────
+const CODICE_WORKER = `
+let C = null, det = null, chiave = "";
+onmessage = async (e) => {
+  const m = e.data;
+  if (m.tipo === "prepara") {
+    let stato = "manca nel Worker";
+    if (!m.forzaRiserva && "BarcodeDetector" in self) { C = self.BarcodeDetector; stato = "nativo"; }
+    else if (m.riservaUrl) { try { importScripts(m.riservaUrl); C = self.BarcodeDetectionAPI.BarcodeDetector; stato = "riserva zxing"; } catch (err) { stato = "manca nel Worker (riserva: " + err.message + ")"; } }
+    else C = null;
+    det = null; chiave = "";
+    postMessage({ tipo: "pronto", stato });
+    return;
+  }
+  if (m.tipo === "leggi") {
+    const out = [];
+    try {
+      if (!C) throw new Error("manca nel Worker");
+      const k = m.formati.join(",");
+      if (!det || k !== chiave) { det = new C({ formats: m.formati }); chiave = k; }
+      for (const t of m.tasselli) {
+        let src = m.bmp, sx = 1;
+        if (m.tasselli.length > 1 || m.rimpicciolisci) {
+          const opz = m.rimpicciolisci ? { resizeWidth: Math.max(1, Math.round(t.w / 2)), resizeHeight: Math.max(1, Math.round(t.h / 2)) } : undefined;
+          src = await createImageBitmap(m.bmp, t.x, t.y, t.w, t.h, opz);
+          sx = m.rimpicciolisci ? 2 : 1;
+        }
+        const r = await det.detect(src);
+        for (const d of r) out.push({ testo: d.rawValue, formato: d.format, punti: d.cornerPoints.map((p) => ({ x: p.x * sx + (src === m.bmp ? 0 : t.x), y: p.y * sx + (src === m.bmp ? 0 : t.y) })) });
+        if (src !== m.bmp) src.close();
+      }
+      postMessage({ tipo: "letti", id: m.id, trovati: out });
+    } catch (err) { postMessage({ tipo: "letti", id: m.id, trovati: out, errore: err.message }); }
+    finally { m.bmp.close(); }
+  }
+};`;
+function avviaWorker() {
+  if (worker) worker.terminate();
+  statoWorker = "in avvio";
+  worker = new Worker(URL.createObjectURL(new Blob([CODICE_WORKER], { type: "text/javascript" })));
+  worker.onmessage = (e) => {
+    const m = e.data;
+    if (m.tipo === "pronto") { statoWorker = m.stato; aggiornaInfo(); }
+    else if (m.tipo === "letti" && attesaWorker && attesaWorker.id === m.id) { attesaWorker.ok(m); attesaWorker = null; }
+  };
+  worker.postMessage({ tipo: "prepara", forzaRiserva: S.gRiserva, riservaUrl: Riserva ? RISERVA_URL : null });
+}
+
+// ───────────────────────── la fotocamera ─────────────────────────
+function risChiesta() { return S.g480 ? "480p" : S.ris; }
+async function avviaCamera() {
+  attivo = false;
+  while (inCorso) await new Promise((r) => setTimeout(r, 20));
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  const [w, h] = RIS[risChiesta()];
+  $("stato").textContent = "Chiedo la fotocamera posteriore…";
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: w }, height: { ideal: h } } });
+  } catch (err) {
+    $("stato").innerHTML = '<span class="rosso">Fotocamera negata o assente: ' + err.name + "</span> — serve HTTPS (o localhost) e il permesso.";
+    return;
+  }
+  track = stream.getVideoTracks()[0];
+  $("video").srcObject = stream;
+  try { await $("video").play(); } catch { /* autoplay: riparte al tocco */ }
+  caps = track.getCapabilities ? track.getCapabilities() : {};
+  await applicaVincoli();
+  attivo = true;
+  prossimoGiro();
+}
+async function applicaVincoli() {
+  erroriVincoli = [];
+  if (!track) return;
+  const prova = async (nome, vincolo) => {
+    try { await track.applyConstraints({ advanced: [vincolo] }); } catch (err) { erroriVincoli.push(nome + ": " + (err.message || err.name)); }
+  };
+  if (caps.focusMode) {
+    if (S.gFuocoVicino && caps.focusDistance) await prova("fuoco", { focusMode: "manual", focusDistance: caps.focusDistance.min });
+    else if (S.fuoco === "lontano" && caps.focusMode.includes("manual") && caps.focusDistance) await prova("fuoco", { focusMode: "manual", focusDistance: caps.focusDistance.max });
+    else if (S.fuoco === "lontano") erroriVincoli.push("fuoco fisso: il telefono non dà focusMode manual + focusDistance");
+    else if (caps.focusMode.includes("continuous")) await prova("fuoco", { focusMode: "continuous" });
+  } else if (S.fuoco !== "continuo" || S.gFuocoVicino) erroriVincoli.push("fuoco: focusMode non esiste qui");
+  if (caps.zoom) {
+    const base = Math.max(caps.zoom.min || 1, 1);
+    const z = S.zoom === "2" ? Math.min(caps.zoom.max, base * 2) : base;
+    await prova("zoom", { zoom: z });
+  } else if (S.zoom === "2") erroriVincoli.push("zoom: non esiste qui");
+  if ("torch" in caps) await prova("torcia", { torch: S.torcia === "si" });
+  else if (S.torcia === "si") erroriVincoli.push("torcia: non esiste qui");
+  if (caps.exposureCompensation) {
+    const ec = caps.exposureCompensation;
+    const passo = ec.step || 1;
+    const v = S.esposizione === "piu" ? Math.min(ec.max, 2 * passo * Math.ceil(1 / passo)) : S.esposizione === "meno" ? Math.max(ec.min, -2 * passo * Math.ceil(1 / passo)) : 0;
+    if (caps.exposureMode && caps.exposureMode.includes("continuous")) await prova("esposizione", { exposureMode: "continuous" });
+    await prova("esposizione", { exposureCompensation: v });
+  } else if (S.esposizione !== "auto") erroriVincoli.push("esposizione: exposureCompensation non esiste qui");
+  impostazioni = track.getSettings ? track.getSettings() : {};
+  aggiornaInfo();
+}
+
+// ───────────────────────── i tasselli ─────────────────────────
+function latoAtteso(W) {
+  // il lato del QR più grande atteso: dalla distanza scritta (QR ~35 mm, campo ~65°) o dal più grande visto
+  const d = parseFloat(String($("fDist").value || "0.2").replace(",", ".")) || 0.2;
+  const daConto = Math.round((W * 35) / (1274 * Math.max(0.1, d)) * 1.2);
+  const visto = performance.now() - latoMaxVistoT < 5000 ? Math.round(latoMaxVisto * 1.1) : 0;
+  return Math.max(daConto, visto, 80);
+}
+function tasselli(W, H) {
+  const n = parseInt(S.tasselli, 10);
+  if (n === 1) return { lista: [{ x: 0, y: 0, w: W, h: H }], sovr: 0 };
+  let sovr = S.gSovrZero ? 0 : latoAtteso(Math.max(W, H));
+  sovr = Math.min(sovr, Math.floor(Math.min(W, H) / n) - 1);
+  const tw = Math.ceil((W + (n - 1) * sovr) / n), th = Math.ceil((H + (n - 1) * sovr) / n);
+  const lista = [];
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    lista.push({ x: Math.min(i * (tw - sovr), W - tw), y: Math.min(j * (th - sovr), H - th), w: tw, h: th });
+  }
+  return { lista, sovr };
+}
+
+// ───────────────────────── un giro ─────────────────────────
+const tela = document.createElement("canvas");
+const telaCtx = tela.getContext("2d", { willReadFrequently: false });
+const telaT = document.createElement("canvas");
+const telaTCtx = telaT.getContext("2d");
+function prossimoGiro() {
+  if (!attivo) return;
+  const v = $("video");
+  if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(() => giro());
+  else requestAnimationFrame(() => giro());
+}
+const daRisultato = (r, dx, dy, sc) => r.map((d) => ({ testo: d.rawValue, formato: d.format, punti: d.cornerPoints.map((p) => ({ x: p.x * sc + dx, y: p.y * sc + dy })) }));
+async function giro() {
+  if (!attivo || inCorso) return;
+  const v = $("video");
+  const W = v.videoWidth, H = v.videoHeight;
+  if (!W || !H) return prossimoGiro();
+  inCorso = true;
+  const t0 = performance.now();
+  let trovati = [], errore = null;
+  const { lista, sovr } = tasselli(W, H);
+  const sc = S.gPiccoli ? 2 : 1;
+  try {
+    if (S.modo === "worker") {
+      if (!worker) avviaWorker();
+      if (!/nativo|riserva/.test(statoWorker)) throw new Error(statoWorker);
+      const bmp = await createImageBitmap(v);
+      const id = ++idWorker;
+      const m = await new Promise((ok) => { attesaWorker = { id, ok }; worker.postMessage({ tipo: "leggi", id, bmp, tasselli: lista, formati: lettore ? lettore._formati : formatiChiesti(), rimpicciolisci: S.gPiccoli }, [bmp]); });
+      if (m.errore) throw new Error(m.errore);
+      trovati = m.trovati;
+    } else {
+      if (!lettore) throw new Error("lettore assente");
+      if (S.modo === "video") {
+        if (lista.length === 1 && !S.gPiccoli) trovati = daRisultato(await lettore.detect(v), 0, 0, 1);
+        else for (const t of lista) {
+          const opz = S.gPiccoli ? { resizeWidth: Math.round(t.w / 2), resizeHeight: Math.round(t.h / 2) } : undefined;
+          const b = await createImageBitmap(v, t.x, t.y, t.w, t.h, opz);
+          trovati.push(...daRisultato(await lettore.detect(b), t.x, t.y, sc));
+          b.close();
+        }
+      } else if (lista.length === 1 && !S.gPiccoli) {
+        // come oggi in iBOM: tutto il fotogramma in una tela, poi detect(canvas)
+        if (tela.width !== W || tela.height !== H) { tela.width = W; tela.height = H; }
+        telaCtx.drawImage(v, 0, 0, W, H);
+        trovati = daRisultato(await lettore.detect(tela), 0, 0, 1);
+      } else {
+        // drawImage a 9 argomenti: solo il pezzo che serve
+        for (const t of lista) {
+          const cw = Math.round(t.w / sc), ch = Math.round(t.h / sc);
+          if (telaT.width !== cw || telaT.height !== ch) { telaT.width = cw; telaT.height = ch; }
+          telaTCtx.drawImage(v, t.x, t.y, t.w, t.h, 0, 0, cw, ch);
+          trovati.push(...daRisultato(await lettore.detect(telaT), t.x, t.y, sc));
+        }
+      }
+    }
+  } catch (err) { errore = err.message || String(err); }
+  if (S.gPrimo) trovati = trovati.slice(0, 1);
+  const uniti = unisci(trovati);
+  const ms = performance.now() - t0;
+  inCorso = false;
+  registraGiro(ms, uniti, errore, lista, sovr, W, H);
+  prossimoGiro();
+}
+
+// i poligoni sovrapposti dello stesso QR (letto da due tasselli) diventano UNA lettura
+function scatola(p) { const xs = p.map((q) => q.x), ys = p.map((q) => q.y); return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) }; }
+function siToccano(a, b) { return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1; }
+function unisci(lista) {
+  const out = [];
+  const conBox = lista.map((d) => ({ ...d, box: scatola(d.punti) })).sort((a, b) => (b.box.x1 - b.box.x0) * (b.box.y1 - b.box.y0) - (a.box.x1 - a.box.x0) * (a.box.y1 - a.box.y0));
+  for (const d of conBox) {
+    const gemello = out.find((o) => o.testo === d.testo && siToccano(o.box, d.box));
+    if (gemello) { gemello.volte++; continue; }
+    out.push({ ...d, volte: 1 });
+  }
+  return out;
+}
+
+// ───────────────────────── i testi letti ─────────────────────────
+function decodifica(t) { try { return decodeURIComponent(t); } catch { return t; } }
+function eFinto(t) { return /FINTO|FINT\d|FNT\d|FAKE\d|RECINTO-FINTO/i.test(decodifica(t)); }
+function tipoDalTesto(t) {
+  if (/RECINTO-FINTO/.test(t)) return "marcatore";
+  if (/^HTTPS:\/\/FILO\.GRAVAIX\.COM\/I\//i.test(t)) {
+    if (/\/I\/FNT09\d\d/i.test(t)) return "controllo";
+    const lv = (t.match(/-([HQM])$/) || [])[1] || "?";
+    return (/\/I\/FNT\d/i.test(t) ? "corto corto " : "corto intero ") + lv;
+  }
+  if (/[?&]gr=/i.test(t)) return "62 gr=";
+  if (/[?&]g=/i.test(t)) return "62 g=";
+  if (/#\/s\/i\//i.test(t)) return "100×70";
+  return "altro";
+}
+function livelloDalTesto(t) { const m = /^HTTPS:\/\/FILO\.GRAVAIX\.COM\/I\/.*-([HQM])$/i.exec(t); return m ? m[1].toUpperCase() : null; }
+function nomeBreve(t) {
+  if (!eFinto(t)) return "codice VERO (non registrato)";
+  const d = decodifica(t);
+  const m = /\/s\/i\/([^?]+)(\?.*)?$/.exec(d) || /\/I\/(.+)$/i.exec(d);
+  return m ? m[1].replace(/^\d\d_\d{4}\//, "") + (m[2] && /n=(\d+)/.test(m[2]) ? " n=" + /n=(\d+)/.exec(m[2])[1] : "") : d;
+}
+
+// ───────────────────────── i numeri ─────────────────────────
+function percentile(a, p) { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))]; }
+const fmt = (n, c = 1) => (Number.isFinite(n) ? n.toFixed(c).replace(".", ",") : "–");
+let ultimoErrore = null, ultimaInfo = { lista: [], sovr: 0, W: 0, H: 0 };
+function registraGiro(ms, uniti, errore, lista, sovr, W, H) {
+  const t = performance.now();
+  giri.push({ t, ms, n: uniti.length });
+  while (giri.length && t - giri[0].t > 3000) giri.shift();
+  ultimi = uniti; ultimoErrore = errore; ultimaInfo = { lista, sovr, W, H };
+  for (const u of uniti) { const l = Math.max(u.box.x1 - u.box.x0, u.box.y1 - u.box.y0); if (l > latoMaxVisto || t - latoMaxVistoT > 5000) { latoMaxVisto = l; } latoMaxVistoT = t; }
+  if (registrazione) {
+    const r = registrazione;
+    r.ms.push(ms); r.n.push(uniti.length); r.cuciture += uniti.filter((u) => u.volte > 1).length;
+    if (errore) r.errori.add(errore);
+    for (const u of uniti) { r.testi.add(u.testo); }
+  }
+  if (lunga) {
+    const dt = (Date.now() - lunga.inizio) / 1000;
+    if (dt < 60) lunga.min1++;
+    else if (dt >= 29 * 60 && dt < 30 * 60) lunga.min30++;
+  }
+  disegna();
+}
+function giriAlSecondo() { if (giri.length < 2) return NaN; return (giri.length - 1) / ((giri[giri.length - 1].t - giri[0].t) / 1000); }
+setInterval(() => {
+  const ms = giri.map((g) => g.ms);
+  $("nQr").textContent = ultimoErrore ? "!" : String(ultimi.length);
+  $("nMs").textContent = ultimoErrore ? "–" : fmt(percentile(ms, 50), 0);
+  $("nGiri").textContent = ultimoErrore ? "–" : fmt(giriAlSecondo(), 1);
+  $("nBatt").textContent = batteria ? Math.round(batteria.level * 100) + "%" + (batteria.charging ? "⚡" : "") : "non disponibile";
+  if (!batteria) $("nBatt").style.fontSize = "13px";
+  $("nMin").textContent = lunga ? fmt(lunga.min1 / 60, 1) + "/" + (lunga.min30 ? fmt(lunga.min30 / 60, 1) : "…") : (memoria.leggi("ultimaLunga", null) || "–/–");
+  aggiornaStato();
+}, 400);
+
+// ───────────────────────── il disegno sopra il video ─────────────────────────
+function disegna() {
+  const c = $("sopra"), v = $("video");
+  const dpr = window.devicePixelRatio || 1;
+  const cw = c.clientWidth, ch = c.clientHeight;
+  if (c.width !== Math.round(cw * dpr) || c.height !== Math.round(ch * dpr)) { c.width = Math.round(cw * dpr); c.height = Math.round(ch * dpr); }
+  const ctx = c.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cw, ch);
+  const W = v.videoWidth, H = v.videoHeight;
+  if (!W) return;
+  const k = Math.min(cw / W, ch / H), ox = (cw - W * k) / 2, oy = (ch - H * k) / 2;
+  const X = (x) => ox + x * k, Y = (y) => oy + y * k;
+  if (ultimaInfo.lista.length > 1) {
+    ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.lineWidth = 1; ctx.setLineDash([6, 6]);
+    for (const t of ultimaInfo.lista) ctx.strokeRect(X(t.x), Y(t.y), t.w * k, t.h * k);
+    ctx.setLineDash([]);
+  }
+  ctx.font = "700 13px system-ui, sans-serif";
+  for (const u of ultimi) {
+    ctx.beginPath();
+    u.punti.forEach((p, i) => (i ? ctx.lineTo(X(p.x), Y(p.y)) : ctx.moveTo(X(p.x), Y(p.y))));
+    ctx.closePath();
+    ctx.lineWidth = 4; ctx.strokeStyle = u.volte > 1 ? "#ffc400" : "#20c060"; ctx.stroke();
+    const testo = nomeBreve(u.testo) + (u.volte > 1 ? " · cucitura ×" + u.volte : "");
+    const x = X(u.box.x0), y = Y(u.box.y0) - 6;
+    const l = ctx.measureText(testo).width;
+    ctx.fillStyle = "rgba(0,0,0,.75)"; ctx.fillRect(x - 2, y - 16, l + 6, 20);
+    ctx.fillStyle = eFinto(u.testo) ? "#fff" : "#ff8a80"; ctx.fillText(testo, x + 1, y);
+  }
+}
+
+// ───────────────────────── le guardie (ROSSO) ─────────────────────────
+function combinazioneAttuale() {
+  return { ris: risChiesta(), modo: S.modo, fuoco: S.fuoco, zoom: S.zoom, tasselli: S.tasselli, formati: S.formati, lettore: lettore ? lettore._nome : (S.modo === "worker" ? statoWorker : "assente") };
+}
+const scriviCombo = (c) => c ? `${c.ris} · ${c.modo} · fuoco ${c.fuoco} · zoom ${c.zoom}× · tasselli ${c.tasselli}×${c.tasselli} · ${c.formati === "qr" ? "solo QR" : c.formati} · ${c.lettore}` : "non fissata";
+function stessaCombo(a, b) { return a && b && ["ris", "modo", "fuoco", "zoom", "tasselli", "formati", "lettore"].every((k) => a[k] === b[k]); }
+function ricevuta() { const w = impostazioni.width, h = impostazioni.height; return w && h ? w + "×" + h : "?"; }
+function guardieCamera() {
+  const g = [];
+  const [cw, chh] = RIS[risChiesta()];
+  const w = impostazioni.width, h = impostazioni.height;
+  if (w && h && (Math.max(w, h) !== Math.max(cw, chh) || Math.min(w, h) !== Math.min(cw, chh))) g.push(`chiesto ${risChiesta()} (${cw}×${chh}), ricevuto ${w}×${h}`);
+  if (S.torcia === "si" && impostazioni.torch !== true) g.push("torcia chiesta ma getSettings().torch è " + impostazioni.torch);
+  if (S.fuoco === "lontano" && impostazioni.focusMode !== "manual") g.push("fuoco fisso chiesto, ricevuto " + (impostazioni.focusMode || "niente"));
+  if (S.zoom === "2" && !(impostazioni.zoom >= 1.9 * Math.max(1, (caps.zoom && caps.zoom.min) || 1))) g.push("zoom 2× chiesto, ricevuto " + (impostazioni.zoom ?? "niente"));
+  if (S.modo === "worker" && /manca/.test(statoWorker)) g.push("manca nel Worker");
+  for (const e of erroriVincoli) g.push(e);
+  return g;
+}
+function guasti() { return ["g480", "gPrimo", "gRiserva", "gPiccoli", "gSovrZero", "gFuocoVicino"].filter((k) => S[k]).map((k) => ({ g480: "video forzato a 480p", gPrimo: "solo il primo QR", gRiserva: "riserva forzata", gPiccoli: "tasselli rimpiccioliti", gSovrZero: "sovrapposizione 0", gFuocoVicino: "fuoco al minimo" })[k]); }
+
+// ───────────────────────── registrare una prova ─────────────────────────
+function campi() {
+  return { misura: $("fMisura").value, scena: $("fScena").value.trim(), distanza: $("fDist").value.trim(), tipo: $("fTipo").value,
+    luce: $("fLuce").value.trim(), sporco: $("fSporco").value.trim(), attesi: parseInt($("fAttesi").value, 10) || 0, presa: $("fPresa").value.trim(), note: $("fNote").value.trim() };
+}
+function iniziaRegistrazione() {
+  if (registrazione) return;
+  const f = campi();
+  if (!f.distanza) { alert("Scrivi la distanza (col metro)."); return; }
+  registrazione = { f, inizio: Date.now(), ms: [], n: [], testi: new Set(), errori: new Set(), cuciture: 0, batt0: batteria ? batteria.level : null, combo: combinazioneAttuale() };
+  const durata = parseInt(S.durata, 10) * 1000;
+  const b = $("tastoRegistra"); b.disabled = true;
+  const conto = setInterval(() => { b.textContent = "● Registro… " + Math.ceil((durata - (Date.now() - registrazione.inizio)) / 1000) + " s"; }, 250);
+  setTimeout(() => { clearInterval(conto); b.disabled = false; b.textContent = "▶ Registra la prova"; chiudiRegistrazione(); }, durata);
+}
+function chiudiRegistrazione() {
+  const r = registrazione; registrazione = null;
+  const sec = (Date.now() - r.inizio) / 1000;
+  const giriN = r.ms.length;
+  const testi = [...r.testi];
+  const finti = testi.filter(eFinto);
+  const tipiLetti = [...new Set(finti.map(tipoDalTesto))];
+  const livelli = [...new Set(finti.map(livelloDalTesto).filter(Boolean))];
+  const riga = {
+    n: righe.length + 1, ora: new Date().toLocaleString("it-IT"), ...r.f,
+    risChiesta: r.combo.ris, risRicevuta: ricevuta(), fps: impostazioni.frameRate ? fmt(impostazioni.frameRate, 0) : "?",
+    modo: r.combo.modo, lettore: r.combo.lettore, worker: S.modo === "worker" ? statoWorker : "", tasselli: S.tasselli + "×" + S.tasselli, sovrapposizione: ultimaInfo.sovr,
+    formati: lettore ? lettore._formati.join("+") : formatiChiesti().join("+"), fuoco: S.fuoco + " → " + (impostazioni.focusMode || "?"),
+    zoom: S.zoom + "× → " + (impostazioni.zoom ?? "?"), torcia: S.torcia + " → " + (impostazioni.torch ?? "?"), esposizione: S.esposizione + " → " + (impostazioni.exposureCompensation ?? "?"),
+    giri: giriN, giriAlSecondo: fmt(giriN / sec, 1), msP50: fmt(percentile(r.ms, 50), 0), msP95: fmt(percentile(r.ms, 95), 0),
+    qrMedio: fmt(r.n.reduce((a, b) => a + b, 0) / Math.max(1, giriN), 2), qrMax: Math.max(0, ...r.n),
+    pctTutti: r.f.attesi ? fmt((100 * r.n.filter((x) => x >= r.f.attesi).length) / Math.max(1, giriN), 0) : "–",
+    pctAlmenoUno: fmt((100 * r.n.filter((x) => x >= 1).length) / Math.max(1, giriN), 0),
+    lettiDiversi: testi.length, cuciture: r.cuciture, tipiLetti: tipiLetti.join(" + "), livelliLetti: livelli.join("/"),
+    codici: finti.map(nomeBreve).sort().join(" "), nonFinti: testi.length - finti.length,
+    batteria: r.batt0 != null && batteria ? Math.round(r.batt0 * 100) + "→" + Math.round(batteria.level * 100) + "%" : "non disponibile",
+    guasti: guasti().join(", "), errori: [...r.errori].join("; "),
+  };
+  // le guardie del piano
+  const rosso = [...guardieCamera()];
+  if (MISURE_COL_VERDETTO.includes(r.f.misura)) {
+    if (!comboVerdetto) rosso.push("combinazione del Verdetto non fissata");
+    else if (!stessaCombo(r.combo, comboVerdetto)) rosso.push("combinazione diversa da quella del Verdetto (" + scriviCombo(comboVerdetto) + ")");
+  }
+  if (MISURE_SUL_TIPO.includes(r.f.misura) && r.f.tipo !== TIPO_PIU_DIFFUSO) rosso.push(`tipo «${r.f.tipo}» non è il più diffuso (${TIPO_PIU_DIFFUSO}, DV-23): al massimo GIALLO`);
+  const lvRiga = (/ ([HQM])$/.exec(r.f.tipo) || [])[1] || (r.f.tipo === "controllo" ? "H" : null);
+  for (const lv of livelli) if (lvRiga && lv !== lvRiga) rosso.push(`letto il livello ${lv} sulla riga di ${lvRiga}`);
+  for (const tp of tipiLetti) if (r.f.tipo !== "misto" && tp !== r.f.tipo) rosso.push(`letto un QR «${tp}» sulla riga «${r.f.tipo}»`);
+  if (riga.guasti) rosso.push("GUASTO FINTO acceso: " + riga.guasti);
+  if (r.combo.lettore !== "nativo" && !/nativo/.test(riga.worker)) rosso.push("lettore non nativo (" + r.combo.lettore + (riga.worker ? " / Worker: " + riga.worker : "") + ")");
+  if (batteria && batteria.charging) rosso.push("telefono in carica");
+  if (riga.nonFinti) rosso.push(riga.nonFinti + " codici VERI inquadrati (non registrati)");
+  if (r.errori.size) rosso.push("errori: " + riga.errori);
+  riga.rosso = rosso.join(" | ");
+  riga.esito = esito(riga);
+  righe.push(riga); memoria.scrivi("righe", righe);
+  disegnaTabella();
+  apri("sezRisultati");
+}
+function esito(r) {
+  const g = (x) => parseFloat(String(x).replace(",", "."));
+  const rosso = !!r.rosso;
+  switch (r.misura) {
+    case "M-V0.3": return g(r.giriAlSecondo) >= 4 && g(r.msP95) <= 250 ? (rosso ? "VERDE?" : "VERDE") : "ROSSO (< 4 giri/s o p95 > 250 ms)";
+    case "M-V0.11": return r.qrMax >= 5 ? (r.tipo === TIPO_PIU_DIFFUSO && !rosso ? "VERDE (≥ 5 insieme)" : "GIALLO") : "ROSSO (< 5 insieme)";
+    case "M-V0.2": return r.attesi && r.qrMax >= r.attesi ? (rosso ? "VERDE?" : "VERDE") : "ROSSO (non tutti insieme)";
+    case "M-V0.5": return g(r.pctTutti) >= 80 ? (rosso ? "VERDE?" : "VERDE") : "ROSSO (< 80 %)";
+    case "M-V0.1": case "M-V0.12": case "M-V0.14": case "M-V0.15": case "M-V0.17": case "M-V0.18":
+      return g(r.pctTutti) >= 90 ? "legge (≥ 90 % dei giri)" : "sotto il 90 %";
+    case "M-V0.6": case "M-V0.10": return r.lettiDiversi > 0 ? "c'è e legge" : "non legge";
+    default: return "si scrive";
+  }
+}
+
+// ───────────────────────── la prova lunga (30 minuti) ─────────────────────────
+let lock = null;
+async function provaLunga() {
+  if (lunga) { if (confirm("Fermare la prova di 30 minuti?")) { lunga.fermata = true; finisciLunga(); } return; }
+  if (batteria && batteria.charging) { alert("Stacca il caricatore: in carica la batteria non vale."); return; }
+  try { lock = await navigator.wakeLock.request("screen"); } catch { lock = null; }
+  lunga = { inizio: Date.now(), min1: 0, min30: 0, batt0: batteria ? batteria.level : null, combo: combinazioneAttuale(), f: campi() };
+  $("tastoLunga").textContent = "⏹ Ferma la prova di 30 minuti";
+  lunga.timer = setInterval(() => {
+    const m = (Date.now() - lunga.inizio) / 60000;
+    $("lungaInfo").textContent = `Minuto ${Math.floor(m) + 1} di 30 · schermo ${lock ? "tenuto acceso" : "NON tenuto acceso: toccalo ogni tanto"}`;
+    if (m >= 30) finisciLunga();
+  }, 1000);
+}
+function finisciLunga() {
+  const L = lunga; if (!L) return;
+  clearInterval(L.timer); lunga = null; $("tastoLunga").textContent = "⏱ Prova di 30 minuti (M-V0.19 e M-V0.4)";
+  try { lock && lock.release(); } catch { /* niente */ }
+  const g1 = L.min1 / 60, g30 = L.min30 / 60;
+  const calo = L.batt0 != null && batteria ? Math.round((L.batt0 - batteria.level) * 100) : null;
+  const rosso = [...guardieCamera()];
+  if (!comboVerdetto || !stessaCombo(L.combo, comboVerdetto)) rosso.push("combinazione diversa da quella del Verdetto o non fissata");
+  if (L.fermata) rosso.push("fermata prima dei 30 minuti");
+  if (calo == null) rosso.push("batteria non disponibile: leggila a mano prima e dopo");
+  const riga = { n: righe.length + 1, ora: new Date().toLocaleString("it-IT"), ...L.f, misura: "M-V0.19 + M-V0.4", risChiesta: L.combo.ris, risRicevuta: ricevuta(),
+    modo: L.combo.modo, lettore: L.combo.lettore, tasselli: S.tasselli + "×" + S.tasselli, giriMinuto1: fmt(g1, 1), giriMinuto30: fmt(g30, 1),
+    batteria: calo == null ? "non disponibile" : calo + " % in 30 min", guasti: guasti().join(", ") };
+  riga.esito = (g30 >= 0.8 * g1 ? "giri al min 30 ≥ 80 % del min 1" : "ROSSO: giri al min 30 < 80 % del min 1") + " · " + (calo == null ? "batteria ?" : calo <= 10 ? "batteria ≤ 10 %" : "ROSSO: batteria > 10 %");
+  riga.rosso = rosso.join(" | ");
+  memoria.scrivi("ultimaLunga", fmt(g1, 1) + "/" + fmt(g30, 1));
+  righe.push(riga); memoria.scrivi("righe", righe); disegnaTabella();
+}
+
+// ───────────────────────── la prova del tocco (M-V0.7) ─────────────────────────
+function provaTocco() {
+  const lato = prompt("Lato del bersaglio in mm (12 = la prova; 6 = guasto finto):", "12");
+  if (!lato) return;
+  const mm = parseFloat(lato.replace(",", "."));
+  const px = mm * 96 / 25.4; // mm CSS: sul telefono vero misuralo col righello e scrivilo nelle note
+  const T = $("tocco"); T.style.display = "block";
+  T.querySelectorAll(".bersaglio").forEach((e) => e.remove());
+  const cols = 5, rows = 5, gap = 2;
+  const x0 = (innerWidth - cols * (px + gap)) / 2, y0 = (innerHeight - rows * (px + gap)) / 2;
+  const bs = [];
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    const b = document.createElement("div"); b.className = "bersaglio";
+    Object.assign(b.style, { left: x0 + i * (px + gap) + "px", top: y0 + j * (px + gap) + "px", width: px + "px", height: px + "px" });
+    T.appendChild(b); bs.push(b);
+  }
+  let colpi = 0, giusti = 0, vicini = 0, bersaglio = -1;
+  const nuovo = () => { bs.forEach((b) => b.classList.remove("questo")); bersaglio = Math.floor(Math.random() * bs.length); bs[bersaglio].classList.add("questo");
+    $("toccoInfo").textContent = `Tocca il quadrato NERO coi guanti · ${colpi}/40 · giusti ${giusti} · sul vicino ${vicini}`; };
+  nuovo();
+  T.onpointerdown = (e) => {
+    const i = bs.indexOf(e.target);
+    colpi++;
+    if (i === bersaglio) giusti++; else if (i >= 0) vicini++;
+    if (colpi >= 40) {
+      T.style.display = "none"; T.onpointerdown = null;
+      const pct = Math.round((100 * giusti) / 40);
+      righe.push({ n: righe.length + 1, ora: new Date().toLocaleString("it-IT"), misura: "M-V0.7", scena: `bersaglio ${mm} mm (CSS)`, giusti: `${giusti}/40 (${pct} %)`, vicini,
+        esito: pct >= 95 && vicini === 0 ? "VERDE" : "ROSSO", rosso: mm < 12 ? "GUASTO FINTO: bersaglio sotto 12 mm" : "", note: "misura col righello un quadrato sullo schermo" });
+      memoria.scrivi("righe", righe); disegnaTabella(); apri("sezRisultati");
+    } else nuovo();
+  };
+}
+
+// ───────────────────────── la tabella, copia e CSV ─────────────────────────
+const COLONNE = ["n", "ora", "misura", "esito", "rosso", "scena", "distanza", "tipo", "luce", "sporco", "presa", "attesi", "risChiesta", "risRicevuta", "fps", "modo", "lettore", "worker",
+  "tasselli", "sovrapposizione", "formati", "fuoco", "zoom", "torcia", "esposizione", "giri", "giriAlSecondo", "msP50", "msP95", "qrMedio", "qrMax", "pctTutti", "pctAlmenoUno",
+  "lettiDiversi", "cuciture", "tipiLetti", "livelliLetti", "codici", "nonFinti", "batteria", "giriMinuto1", "giriMinuto30", "giusti", "vicini", "guasti", "errori", "note"];
+function disegnaTabella() {
+  const t = $("tabella");
+  if (!righe.length) { t.innerHTML = '<tr><td class="nota">Nessuna prova ancora.</td></tr>'; return; }
+  const esc = (s) => String(s ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+  // una scheda per prova (sul telefono una tabella larga non si legge)
+  const v = (x) => (x === undefined || x === "" ? "–" : esc(x));
+  t.innerHTML = righe.slice().reverse().map((r) => `<tr class="${r.rosso ? "rossa" : ""}"><td>
+    <b>#${r.n} · ${v(r.misura)} · ${v(r.esito)}</b><br>
+    ${v(r.tipo)} · ${v(r.distanza)} m · ${v(r.luce)} · ${v(r.scena)}<br>
+    chiesto ${v(r.risChiesta)} · ricevuto ${v(r.risRicevuta)} · ${v(r.modo)} · tasselli ${v(r.tasselli)}<br>
+    QR insieme max <b>${v(r.qrMax)}</b> · tutti nel ${v(r.pctTutti)} % dei giri · giri/s <b>${v(r.giriAlSecondo ?? r.giriMinuto1)}</b>${r.giriMinuto30 ? " → " + v(r.giriMinuto30) : ""} · p95 ${v(r.msP95)} ms · batteria ${v(r.batteria)}
+    ${r.rosso ? `<div class="rosso">ROSSO: ${esc(r.rosso)}</div>` : ""}</td></tr>`).join("");
+}
+function testoRisultati() {
+  const intest = [`BANCO VISIONE V0 · ${new Date().toLocaleString("it-IT")} · ${navigator.userAgent}`, `Combinazione del Verdetto: ${scriviCombo(comboVerdetto)}`,
+    `getCapabilities: ${JSON.stringify(caps)}`, `getSettings: ${JSON.stringify(impostazioni)}`, ""];
+  const corpo = righe.map((r) => COLONNE.filter((k) => r[k] !== undefined && r[k] !== "").map((k) => `${k}=${r[k]}`).join(" · ") + (r.rosso ? "  ⟵ ROSSO" : ""));
+  return intest.concat(corpo).join("\n");
+}
+async function copia() {
+  const testo = testoRisultati();
+  let ok = false;
+  try { await navigator.clipboard.writeText(testo); ok = true; } catch { /* ripiego */ }
+  if (!ok) { const a = document.createElement("textarea"); a.value = testo; document.body.appendChild(a); a.select(); try { ok = document.execCommand("copy"); } catch { ok = false; } a.remove(); }
+  $("copiaInfo").innerHTML = ok ? '<span class="verde">Copiato: incollalo in chat.</span>' : '<span class="rosso">Non riesco a copiare: usa «Scarica CSV».</span>';
+}
+function csv() {
+  const q = (s) => '"' + String(s ?? "").replace(/"/g, '""') + '"';
+  const testo = "﻿" + COLONNE.join(";") + "\n" + righe.map((r) => COLONNE.map((k) => q(r[k])).join(";")).join("\n") + "\n";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([testo], { type: "text/csv;charset=utf-8" }));
+  a.download = "banco-visione-v0-" + new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-") + ".csv";
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+// ───────────────────────── a schermo ─────────────────────────
+function aggiornaStato() {
+  const lett = S.modo === "worker" ? "Worker: " + statoWorker : lettore ? "lettore " + lettore._nome : "LETTORE ASSENTE";
+  $("stato").textContent = `${lett} · chiesto ${risChiesta()} · ricevuto ${ricevuta()} · ${S.modo} · tasselli ${S.tasselli}×${S.tasselli}${ultimaInfo.sovr ? " (sovr. " + ultimaInfo.sovr + " px)" : ""}`;
+  const avvisi = guardieCamera().map((g) => `<div class="avviso">${g}</div>`);
+  if (ultimoErrore) avvisi.push(`<div class="avviso">${ultimoErrore}</div>`);
+  if (guasti().length) avvisi.push(`<div class="avviso giallo">GUASTO FINTO: ${guasti().join(", ")}</div>`);
+  if (registrazione) avvisi.push(`<div class="avviso giallo">● registro la prova…</div>`);
+  const h = avvisi.join("");
+  if ($("avvisi").innerHTML !== h) $("avvisi").innerHTML = h;
+  $("assente").style.display = !classeLettore() && S.modo !== "worker" ? "block" : "none";
+}
+function aggiornaInfo() {
+  const [cw, chh] = RIS[risChiesta()];
+  const ric = ricevuta();
+  const diverso = impostazioni.width && (Math.max(impostazioni.width, impostazioni.height) !== Math.max(cw, chh));
+  $("risInfo").innerHTML = `chiesto ${cw}×${chh} · ricevuto <span class="${diverso ? "rosso" : "verde"}">${ric}</span> · ${impostazioni.frameRate ? fmt(impostazioni.frameRate, 0) + " fotogrammi/s" : ""}`;
+  $("workerInfo").innerHTML = S.modo === "worker" ? "Worker: <b class=\"" + (/manca/.test(statoWorker) ? "rosso" : "verde") + "\">" + statoWorker + "</b>" : "";
+  $("zoomInfo").textContent = caps.zoom ? `zoom da ${caps.zoom.min} a ${caps.zoom.max} · ora ${impostazioni.zoom}` : "zoom: non esiste su questa fotocamera";
+  $("tassInfo").textContent = S.tasselli === "1" ? "fotogramma intero" : `sovrapposizione ${S.gSovrZero ? 0 : "≥ lato del QR più grande atteso (dalla distanza scritta e dai QR visti)"}`;
+  $("formInfo").textContent = lettore ? "il lettore usa: " + lettore._formati.join(", ") + (lettore._mancanti.length ? " · NON li sa leggere: " + lettore._mancanti.join(", ") : "") + (formatiSupportati.length ? " · sa leggere: " + formatiSupportati.join(", ") : "") : "";
+  $("comboInfo").innerHTML = `Adesso: ${scriviCombo(combinazioneAttuale())}<br>Verdetto: <b>${scriviCombo(comboVerdetto)}</b> ${comboVerdetto ? (stessaCombo(combinazioneAttuale(), comboVerdetto) ? '<span class="verde">uguale</span>' : '<span class="rosso">diversa</span>') : ""}`;
+  $("lettInfo").innerHTML = `nativo nella pagina: <b class="${Nativo ? "verde" : "rosso"}">${Nativo ? "c'è" : "manca"}</b> · riserva zxing: ${Riserva ? "caricata" : "non caricata"} ${Riserva ? "" : '<button id="tastoRiserva2">carica la riserva</button>'}`;
+  const b2 = $("tastoRiserva2"); if (b2) b2.onclick = () => tastoRiserva();
+  $("capInfo").textContent = "getCapabilities():\n" + JSON.stringify(caps, null, 1) + "\n\ngetSettings():\n" + JSON.stringify(impostazioni, null, 1);
+  document.querySelectorAll("[data-scelta]").forEach((f) => f.querySelectorAll("button").forEach((b) => b.classList.toggle("si", S[f.dataset.scelta] === b.dataset.v)));
+  document.querySelectorAll("[data-interruttore]").forEach((f) => f.querySelector("button").classList.toggle("si", !!S[f.dataset.interruttore]));
+}
+function apri(id) {
+  const f = $("foglio");
+  const gia = f.classList.contains("aperto") && $(id).classList.contains("vista");
+  document.querySelectorAll(".sez").forEach((s) => s.classList.toggle("vista", s.id === id));
+  f.classList.toggle("aperto", !gia);
+  if (id === "sezRisultati") disegnaTabella();
+}
+async function tastoRiserva() {
+  $("stato").textContent = "Scarico la riserva zxing…";
+  try { await caricaRiserva(); await preparaLettore(); if (worker) avviaWorker(); aggiornaInfo(); }
+  catch (err) { alert("Riserva non caricata: " + err.message); }
+}
+
+// ───────────────────────── avvio ─────────────────────────
+function salvaLeve() { const { durata, ...leve } = S; memoria.scrivi("leve", { ...leve, durata }); }
+async function cambiaLeva(k, v) {
+  S[k] = v; salvaLeve();
+  if (["ris", "g480"].includes(k)) await avviaCamera();
+  else if (["fuoco", "zoom", "torcia", "esposizione", "gFuocoVicino"].includes(k)) await applicaVincoli();
+  else if (["formati", "gRiserva"].includes(k)) { await preparaLettore(); if (worker) avviaWorker(); }
+  else if (k === "modo" && v === "worker") avviaWorker();
+  aggiornaInfo();
+}
+function avvio() {
+  $("fMisura").innerHTML = MISURE.map(([k, d]) => `<option value="${k}">${k} · ${d}</option>`).join("");
+  $("fTipo").innerHTML = TIPI.map((t) => `<option>${t}</option>`).join("");
+  const f = memoria.leggi("campi", null);
+  if (f) for (const [k, v] of Object.entries(f)) if ($(k)) $(k).value = v;
+  document.querySelectorAll("#sezProva input, #sezProva select").forEach((e) => e.addEventListener("change", () => {
+    const c = {}; document.querySelectorAll("#sezProva input, #sezProva select").forEach((x) => (c[x.id] = x.value)); memoria.scrivi("campi", c);
+  }));
+  document.querySelectorAll("[data-scelta]").forEach((fila) => fila.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) cambiaLeva(fila.dataset.scelta, b.dataset.v); }));
+  document.querySelectorAll("[data-interruttore]").forEach((fila) => fila.addEventListener("click", () => cambiaLeva(fila.dataset.interruttore, !S[fila.dataset.interruttore])));
+  document.querySelectorAll("[data-campo]").forEach((fila) => fila.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { $(fila.dataset.campo).value = b.dataset.v; $(fila.dataset.campo).dispatchEvent(new Event("change")); } }));
+  document.querySelectorAll("[data-apri]").forEach((b) => b.addEventListener("click", () => apri(b.dataset.apri)));
+  $("tastoIntera").onclick = () => { const d = document.documentElement; (document.fullscreenElement ? document.exitFullscreen() : d.requestFullscreen && d.requestFullscreen()).catch?.(() => {}); };
+  $("tastoRiserva").onclick = tastoRiserva;
+  $("tastoCombo").onclick = () => { comboVerdetto = combinazioneAttuale(); memoria.scrivi("combo", comboVerdetto); aggiornaInfo(); };
+  $("tastoRegistra").onclick = iniziaRegistrazione;
+  $("tastoLunga").onclick = provaLunga;
+  $("tastoTocco").onclick = provaTocco;
+  $("tastoCopia").onclick = copia;
+  $("tastoCsv").onclick = csv;
+  $("tastoSvuota").onclick = () => { if (confirm("Cancellare tutte le prove di questa tabella?")) { righe = []; memoria.scrivi("righe", righe); disegnaTabella(); } };
+  $("video").addEventListener("click", () => $("video").play());
+  if (navigator.getBattery) navigator.getBattery().then((b) => { batteria = b; }).catch(() => {});
+  if (!isSecureContext) $("stato").innerHTML = '<span class="rosso">Pagina non sicura: serve HTTPS (o localhost), sennò la fotocamera non parte.</span>';
+  aggiornaInfo();
+  preparaLettore().then(() => { aggiornaInfo(); return avviaCamera(); });
+}
+// per la prova automatica (Playwright): lo stato si legge, non si cambia
+window.__banco = { S, get righe() { return righe; }, get ultimi() { return ultimi; }, get statoWorker() { return statoWorker; }, get impostazioni() { return impostazioni; },
+  get lettore() { return lettore ? lettore._nome : null; }, cambiaLeva, tastoRiserva, iniziaRegistrazione, testoRisultati, giriAlSecondo };
+avvio();
+</script>
+</body>
+</html>
