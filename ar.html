@@ -43,6 +43,12 @@ h1 small { display: block; font: 700 14px/1.3 system-ui, sans-serif; color: var(
 h2 { font-size: 19px; margin: 22px 0 8px; }
 p { margin: 6px 0; } .nota { color: var(--tenue); font-size: 15px; }
 #scatola { background: #3a1412; border: 2px solid var(--rosso); border-radius: 14px; padding: 10px 12px; margin: 8px 0 12px; }
+#scatola.pulita { background: #12301f; border-color: var(--verde); }
+#rapporto { position: fixed; inset: 8px; z-index: 50; background: var(--pannello); border: 2px solid #80AAFF; border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+#rapporto pre { flex: 1; overflow: auto; white-space: pre-wrap; font: 600 11px/1.35 var(--mono); margin: 0; background: #0f141a; padding: 8px; border-radius: 8px; }
+#rapporto .due { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#strategie { display: grid; gap: 6px; margin: 6px 0; }
+#strategie button { text-align: left; font-size: 14px; } #strategie small { font-weight: 500; color: var(--tenue); }
 #scatola pre { white-space: pre-wrap; font: 600 12px/1.4 var(--mono); margin: 6px 0; }
 #scatola .due { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 #supporto { list-style: none; padding: 0; margin: 10px 0; }
@@ -146,7 +152,7 @@ body.in-2d #video { display: block; }
 <body>
 <div id="inizio">
   <div id="scatola" hidden>
-    <b>⚠ L'ultima volta la pagina non si è chiusa pulita</b>
+    <b>📦 Com'è andata l'ultima volta</b>
     <pre id="scatolaTesto"></pre>
     <div class="due"><button id="scatolaCopia" class="si">📋 Copia</button><button id="scatolaChiudi">Chiudi</button></div>
   </div>
@@ -154,6 +160,7 @@ body.in-2d #video { display: block; }
   <p>Inquadra un QR: compare il <b>pallino</b> col numero del segnaposto e <b>resta lì</b>, anche quando giri dietro al pezzo. Inquadra il <b>cartello</b> di un segnaposto: per terra si apre la <b>piazzola</b> gialla.</p>
   <ul id="supporto"><li>Controllo il telefono…</li></ul>
   <button id="avvia" class="si" disabled>▶ Avvia</button>
+  <button id="tastoRapporto2" style="width:100%">📋 Rapporto per Claude (telefono, Chrome, passi, errori)</button>
   <p class="nota">Se la pagina si chiude da sola: riapri il link, in alto compare «L'ultima volta si è fermata a…»: tocca 📋 Copia e mandalo.</p>
   <p class="nota">La realtà aumentata parte solo da un tocco. Se il telefono non la fa, si apre il modo 2D (pallini sopra il video, senza aggancio).</p>
 
@@ -219,6 +226,9 @@ body.in-2d #video { display: block; }
       <label>Fascia di confine (cm)</label><input type="number" step="1" min="1" data-imp="fascia">
       <div class="stimaErrore"></div>
     </div>
+    <p><b>Modo di cambio 📍↔🔩</b> (se Chrome cade, la prossima apertura lo segna ⛔ e passa alla strategia dopo):</p>
+    <div id="strategie"></div>
+    <button id="tastoRapporto" style="width:100%">📋 Rapporto</button>
     <p class="nota">Il verso dell'immagine si decide da solo muovendo il telefono (vedi 🔧 Diagnosi). Solo per prova: <button id="tastoInverti">Inverti l'immagine a mano</button></p>
   </div>
   <div id="barra">
@@ -237,6 +247,12 @@ body.in-2d #video { display: block; }
       <button id="tastoEsci">Esci</button>
     </div>
   </div>
+</div>
+
+<div id="rapporto" hidden>
+  <b>📋 Rapporto (incollalo in chat)</b>
+  <pre id="rapportoTesto"></pre>
+  <div class="due"><button id="rapportoCopia" class="si">📋 Copia</button><button id="rapportoChiudi">Chiudi</button></div>
 </div>
 
 <script src="ar/geometria.js"></script>

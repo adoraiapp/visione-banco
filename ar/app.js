@@ -16,7 +16,7 @@
   const $ = (id) => document.getElementById(id);
 
   // ───────────────────────── impostazioni ─────────────────────────
-  const PREDEFINITE = { modo: "solo", L: 4, P: 4, fascia: 0.3, gradi: 3, sogliaProf: 0.25, sogliaUnione: 0.6, latoIgnoto: 31 };
+  const PREDEFINITE = { modo: "solo", L: 4, P: 4, fascia: 0.3, gradi: 3, sogliaProf: 0.25, sogliaUnione: 0.6, latoIgnoto: 31, strategia: "C" };
   const S = Object.assign({}, PREDEFINITE);
   try { Object.assign(S, JSON.parse(localStorage.getItem("visione-ar") || "{}")); } catch (e) { /* niente memoria: si usano le predefinite */ }
   const salva = () => { try { localStorage.setItem("visione-ar", JSON.stringify(S)); } catch (e) { /* pazienza */ } };
@@ -33,12 +33,42 @@
   }
   function passo(testo) {
     scatola.passi.push({ p: testo, ora: new Date().toISOString().slice(11, 23), ms: Math.round(performance.now()), mem: memoria() });
-    if (scatola.passi.length > 40) scatola.passi.splice(0, scatola.passi.length - 40);
+    if (scatola.passi.length > 200) scatola.passi.splice(0, scatola.passi.length - 200);
     try { localStorage.setItem(CHIAVE_SCATOLA, JSON.stringify(scatola)); } catch (e) { /* pieno o bloccato: pazienza */ }
   }
   window.addEventListener("pagehide", () => { scatola.finita = true; passo("pagina chiusa normalmente (pagehide)"); });
-  window.addEventListener("error", (e) => { passo("ERRORE: " + (e.message || e.type)); });
-  window.addEventListener("unhandledrejection", (e) => { passo("ERRORE (promessa): " + ((e.reason && e.reason.message) || e.reason)); });
+  const errori = [];
+  window.addEventListener("error", (e) => { const t = "ERRORE: " + (e.message || e.type) + (e.error && e.error.stack ? " | " + String(e.error.stack).split("\n").slice(0, 3).join(" « ") : ""); errori.push(t); passo(t); });
+  window.addEventListener("unhandledrejection", (e) => { const r = e.reason || {}; const t = "ERRORE (promessa): " + (r.message || r) + (r.stack ? " | " + String(r.stack).split("\n").slice(0, 3).join(" « ") : ""); errori.push(t); passo(t); });
+  document.addEventListener("visibilitychange", () => passo("visibilità: " + document.visibilityState));
+  /** Una chiamata rischiosa: un passo PRIMA e uno DOPO (o l'errore). */
+  async function rischio(nome, fn) {
+    passo("prima di " + nome);
+    try { const r = await fn(); passo("dopo " + nome); return r; }
+    catch (e) { passo(`ERRORE in ${nome}: ${e.name || ""} ${e.message || e}`); throw e; }
+  }
+  // ── LE STRATEGIE DI CAMBIO (bisezione guidata) ──
+  // A: niente loseContext, i nostri oggetti GL cancellati uno per uno, 600 ms, poi la fotocamera
+  // B: niente pulizia, 1500 ms, poi la fotocamera
+  // C: RICARICA la pagina in modo Pezzo (?modo=pezzo): GPU e fotocamera pulite per forza. Predefinita.
+  // D: quella del 13/12 (loseContext + 150 ms): ha fatto cadere Chrome sul Pixel. Solo per confronto.
+  const STRATEGIE = {
+    C: "ricarica la pagina in modo Pezzo (la più sicura)",
+    A: "niente loseContext, pulizia uno per uno, 600 ms",
+    B: "niente pulizia, 1500 ms",
+    D: "⚠ loseContext + 150 ms (quella che è caduta il 13/12)",
+  };
+  const ORDINE_SICUREZZA = ["C", "A", "B", "D"];
+  const CHIAVE_CADUTE = "visione-ar-strategie", CHIAVE_CAMBIO = "visione-ar-cambio";
+  const leggiJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || "null") || d; } catch (e) { return d; } };
+  const scriviJson = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* pazienza */ } };
+  const statStrategie = leggiJson(CHIAVE_CADUTE, {}); // { A: { riuscite, cadute } }
+  function segnaStrategia(x, esito) {
+    const st = statStrategie[x] || (statStrategie[x] = { riuscite: 0, cadute: 0 });
+    st[esito]++; scriviJson(CHIAVE_CADUTE, statStrategie);
+  }
+  // un cambio era in corso quando la pagina è morta? (la scatola NON finita, o il cambio C ricaricato più volte)
+  const cambioPrecedente = leggiJson(CHIAVE_CAMBIO, null);
 
   // ───────────────────────── stato ─────────────────────────
   const pezzi = []; // { id, testo, codice, pezzo, serie, pos, ancora, dist, incerta, el, visto2d }
@@ -255,6 +285,7 @@
     return p;
   }
   function preparaGl() {
+    if (progLinee && progCamera && bufQuad && bufLinee) return; // si riusano (stesso contesto)
     progLinee = compila(
       "attribute vec3 p; attribute vec4 c; uniform mat4 P; uniform mat4 V; varying vec4 vc; void main(){ vc=c; gl_Position=P*V*vec4(p,1.0); }",
       "precision mediump float; varying vec4 vc; void main(){ gl_FragColor=vc; }");
@@ -315,21 +346,27 @@
 
   let fineSessione = null; // chi aspetta l'evento 'end'
   let primoDetectAR = false;
-  /** Rilascia tutto il WebGL della sessione: texture, framebuffer, programmi e il CONTESTO (WEBGL_lose_context). */
+  let leggiCambioAr = false; // dopo una ricarica in modo AR: il primo fotogramma chiude il cambio
+  /** Strategia A: cancella i NOSTRI oggetti GL uno per uno (ognuno col suo passo). Il contesto resta. */
+  function puliziaUnoPerUno() {
+    if (!gl) return;
+    const via = [["deleteFramebuffer(lettura)", () => fbo && gl.deleteFramebuffer(fbo)], ["deleteTexture(lettura)", () => fboTex && gl.deleteTexture(fboTex)],
+      ["deleteBuffer(quadrato)", () => bufQuad && gl.deleteBuffer(bufQuad)], ["deleteBuffer(linee)", () => bufLinee && gl.deleteBuffer(bufLinee)],
+      ["deleteProgram(linee)", () => progLinee && gl.deleteProgram(progLinee)], ["deleteProgram(fotocamera)", () => progCamera && gl.deleteProgram(progCamera)]];
+    for (const [nome, fn] of via) { passo("prima di " + nome); try { fn(); passo("dopo " + nome); } catch (e) { passo(`ERRORE in ${nome}: ${e.message}`); } }
+    fbo = null; fboTex = null; fboW = 0; fboH = 0; bufQuad = null; bufLinee = null; progLinee = null; progCamera = null;
+  }
+  /** Strategia D (quella caduta il 13/12): loseContext. Solo per confronto. */
   function rilasciaGl() {
     if (!gl) return;
-    try {
-      if (fbo) gl.deleteFramebuffer(fbo);
-      if (fboTex) gl.deleteTexture(fboTex);
-      for (const b of [bufQuad, bufLinee]) if (b) gl.deleteBuffer(b);
-      for (const p of [progLinee, progCamera]) if (p) gl.deleteProgram(p);
-      const ext = gl.getExtension("WEBGL_lose_context");
-      if (ext) ext.loseContext();
-    } catch (e) { passo("rilascio GL con errore: " + e.message); }
-    fbo = null; fboTex = null; fboW = 0; fboH = 0; bufQuad = null; bufLinee = null; progLinee = null; progCamera = null;
+    puliziaUnoPerUno();
+    passo("prima di WEBGL_lose_context.loseContext()");
+    try { const ext = gl.getExtension("WEBGL_lose_context"); if (ext) ext.loseContext(); } catch (e) { passo("loseContext errore: " + e.message); }
+    passo("dopo loseContext");
     gl = null; binding = null; strato3d = null; spazio = null;
-    passo("contesto WebGL rilasciato");
   }
+  const attesa = async (ms) => { passo(`attesa iniziata ${ms} ms`); await new Promise((ok) => setTimeout(ok, ms)); passo("attesa finita"); };
+
   async function avviaAR() {
     passo("requestSession chiesta");
     const scena = $("scena");
@@ -338,16 +375,23 @@
       optionalFeatures: ["hit-test", "anchors", "plane-detection", "local-floor"],
       domOverlay: { root: scena },
     };
-    sessione = await navigator.xr.requestSession("immersive-ar", init);
-    passo("sessione AR ricevuta");
-    const tela = document.createElement("canvas");
-    gl = tela.getContext("webgl2", { xrCompatible: true, alpha: true, antialias: true }) || tela.getContext("webgl", { xrCompatible: true, alpha: true });
-    // nuova sessione = nuovo contesto WebGL: il framebuffer della lettura va rifatto (bug trovato col cambio di modo)
-    fbo = null; fboTex = null; fboW = 0; fboH = 0;
-    if (gl.makeXRCompatible) await gl.makeXRCompatible();
+    sessione = await rischio("requestSession", () => navigator.xr.requestSession("immersive-ar", init));
+    // il contesto WebGL si RIUSA fra una sessione e l'altra (mai loseContext: il 13/12 Chrome è morto lì)
+    if (!gl || gl.isContextLost()) {
+      const tela = document.createElement("canvas");
+      tela.addEventListener("webglcontextlost", () => passo("webglcontextlost"));
+      tela.addEventListener("webglcontextrestored", () => passo("webglcontextrestored"));
+      gl = tela.getContext("webgl2", { xrCompatible: true, alpha: true, antialias: true }) || tela.getContext("webgl", { xrCompatible: true, alpha: true });
+      fbo = null; fboTex = null; fboW = 0; fboH = 0; progLinee = null; progCamera = null; bufQuad = null; bufLinee = null;
+      passo("contesto WebGL nuovo");
+    } else passo("contesto WebGL riusato");
+    if (gl.makeXRCompatible) await rischio("makeXRCompatible", () => gl.makeXRCompatible());
+    passo("prima di XRWebGLLayer");
     strato3d = new XRWebGLLayer(sessione, gl);
+    passo("dopo XRWebGLLayer");
     sessione.updateRenderState({ baseLayer: strato3d });
     binding = new XRWebGLBinding(sessione, gl);
+    passo("XRWebGLBinding pronto");
     try { spazio = await sessione.requestReferenceSpace("local-floor"); spazioTipo = "local-floor"; }
     catch (e) { spazio = await sessione.requestReferenceSpace("local"); spazioTipo = "local"; }
     const abilitate = sessione.enabledFeatures ? [...sessione.enabledFeatures] : [];
@@ -366,7 +410,7 @@
     sessione.addEventListener("end", () => {
       passo("evento 'end' della sessione AR ricevuto");
       modoAttivo = null; sessione = null; document.body.classList.remove("in-ar");
-      rilasciaGl();
+      binding = null; strato3d = null; spazio = null; // il contesto GL resta (si riusa)
       if (fineSessione) { const f = fineSessione; fineSessione = null; f(); }
       else if (!(cambio && cambio.verso === "pezzo")) mostraInizio();
     });
@@ -615,7 +659,7 @@
   function fotogramma(t, frame) {
     if (!sessione) return;
     sessione.requestAnimationFrame(fotogramma);
-    if (cambio && cambio.verso === "segnaposto") { cambioMs.segnaposto = Math.round(performance.now() - cambio.t0); cambio = null; }
+    if (cambio && cambio.verso === "segnaposto" || leggiCambioAr) { leggiCambioAr = false; cambioRiuscito(); cambio = null; }
     const posa = frame.getViewerPose(spazio);
     tracciato = !!posa && !posa.emulatedPosition;
     gl.bindFramebuffer(gl.FRAMEBUFFER, strato3d.framebuffer);
@@ -836,9 +880,8 @@
     // PRUDENTE: 1920×1080 al primo colpo (il 4K solo a mano, col tasto 📷 4K), il fuoco dopo, in try/catch
     const voglio = { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } };
     passo("getUserMedia chiesto: " + JSON.stringify(voglio));
-    try { flusso = await navigator.mediaDevices.getUserMedia({ audio: false, video: voglio }); }
+    try { flusso = await rischio("getUserMedia", () => navigator.mediaDevices.getUserMedia({ audio: false, video: voglio })); }
     catch (e) {
-      passo("getUserMedia ERRORE: " + e.name + " " + e.message);
       fisso((motivo ? motivo + " " : "") + "Non riesco ad aprire la fotocamera: " + e.message + ". Controlla il permesso della fotocamera per questa pagina.");
       return;
     }
@@ -900,8 +943,7 @@
     const v = $("video");
     const vw = v.videoWidth, vh = v.videoHeight;
     if (vw && vh) {
-      if (!primoFotogramma2d) { primoFotogramma2d = true; passo(`primo fotogramma ${vw}×${vh}`); }
-      if (cambio && cambio.verso === "pezzo") { cambioMs.pezzo = Math.round(performance.now() - cambio.t0); cambio = null; }
+      if (!primoFotogramma2d) { primoFotogramma2d = true; passo(`primo fotogramma ${vw}×${vh}`); cambioRiuscito(); cambio = null; }
       risoluzione = `${vw}×${vh}`;
       tela2d.width = vw; tela2d.height = vh;
       tela2d.getContext("2d").drawImage(v, 0, 0, vw, vh);
@@ -917,14 +959,15 @@
         .map((l) => ({ ...l, info: D.leggiQr(l.testo) })).filter((l) => l.info.tipo !== "ignora");
       const Lc = D.LATO_CARTELLO_MM / 1000;
       // la focale: misurata al cambio dall'AR (stesso posto, stesso cartello), poi tenuta in memoria
-      if (calibra && ora - calibra.t < 15000) {
+      if (!calibra) { const c = leggiJson("visione-ar-calibra", null); if (c && Date.now() - c.quando < 20000) calibra = c; }
+      if (calibra && Date.now() - calibra.quando < 20000) {
         const c = letture.find((l) => l.info.tipo === "segnaposto" && l.info.numero === calibra.numero);
         if (c) {
           const fz = (calibra.Z * G.latoApparentePx(c.angoli)) / Lc / zoomAttuale;
           focale = { f: fz, w: vw, h: vh, quando: new Date().toISOString() };
           try { localStorage.setItem("visione-ar-focale", JSON.stringify(focale)); } catch (e) { /* solo per oggi */ }
           avviso(`Focale della fotocamera misurata col cartello ${calibra.numero}: ${Math.round(fz)} px.`);
-          calibra = null;
+          calibra = null; scriviJson("visione-ar-calibra", null);
         }
       }
       const F = focaleDi(vw, vh), cx = vw / 2, cy = vh / 2;
@@ -1047,41 +1090,59 @@
     $("tastoTorcia").hidden = modoAttivo === "ar";
   }
   let inCambio = false;
-  /** 📍 → 🔩: prudente. Prima la sessione AR deve essere FINITA (evento 'end', max 3 s) e il WebGL rilasciato,
-   *  POI si chiede la fotocamera normale (mai le due insieme: ARCore e getUserMedia vogliono la stessa fotocamera). */
+  /** Comincia un cambio: si scrive QUALE strategia, così se Chrome muore la prossima apertura lo sa. */
+  function iniziaCambio(verso) {
+    const x = S.strategia in STRATEGIE ? S.strategia : "C";
+    cambio = { verso, t0: performance.now(), strategia: x };
+    scriviJson(CHIAVE_CAMBIO, { verso, strategia: x, t0: Date.now(), aperture: 0 });
+    passo(`cambio → ${verso === "pezzo" ? "Pezzo" : "Segnaposto"} con la strategia ${x}`);
+    return x;
+  }
+  /** Il cambio è arrivato in fondo (primo fotogramma / prima sessione): la strategia ha retto. */
+  function cambioRiuscito() {
+    const c = leggiJson(CHIAVE_CAMBIO, null);
+    if (!c) return;
+    scriviJson(CHIAVE_CAMBIO, null);
+    segnaStrategia(c.strategia, "riuscite");
+    passo(`cambio riuscito (strategia ${c.strategia}) in ${Date.now() - c.t0} ms`);
+    if (c.verso === "pezzo") cambioMs.pezzo = Date.now() - c.t0; else cambioMs.segnaposto = Date.now() - c.t0;
+  }
   async function vaiAPezzo() {
     if (modoAttivo !== "ar" || !sessione || inCambio) return;
     inCambio = true;
     try {
-      cambio = { verso: "pezzo", t0: performance.now() };
-      passo("cambio → Pezzo: salvo la mappa");
+      const x = iniziaCambio("pezzo");
+      passo("salvo la mappa");
       salvaMappa();
-      calibra = ultimoCartelloVisto && performance.now() - ultimoCartelloVisto.t < 4000 ? Object.assign({}, ultimoCartelloVisto, { t: performance.now() }) : null;
+      const cal = ultimoCartelloVisto && performance.now() - ultimoCartelloVisto.t < 4000 ? { numero: ultimoCartelloVisto.numero, Z: ultimoCartelloVisto.Z, quando: Date.now() } : null;
+      scriviJson("visione-ar-calibra", cal); // sopravvive anche alla ricarica (strategia C)
       const finita = new Promise((ok) => { fineSessione = ok; });
       passo("session.end() chiamato");
       sessione.end().catch((e) => passo("session.end() errore: " + e.message));
       const esito = await Promise.race([finita.then(() => "end"), new Promise((ok) => setTimeout(() => ok("timeout"), 3000))]);
-      if (esito === "timeout") {
-        passo("evento 'end' NON arrivato in 3 s: chiudo a mano");
-        fineSessione = null; sessione = null; modoAttivo = null; document.body.classList.remove("in-ar"); rilasciaGl();
-      }
+      if (esito === "timeout") { passo("evento 'end' NON arrivato in 3 s"); fineSessione = null; sessione = null; modoAttivo = null; document.body.classList.remove("in-ar"); }
       svuotaScena();
-      await new Promise((ok) => setTimeout(ok, 150)); // un respiro: ARCore lascia la fotocamera
+      if (x === "C") { passo("ricarico la pagina in modo Pezzo"); location.replace(urlConModo("pezzo")); return; }
+      if (x === "A") { puliziaUnoPerUno(); await attesa(600); }
+      else if (x === "B") await attesa(1500);
+      else { rilasciaGl(); await attesa(150); }
       await avvia2D("");
     } catch (e) {
       passo("ERRORE nel cambio → Pezzo: " + e.message);
       fisso("Il cambio di modo non è riuscito: " + e.message + ". Tocca di nuovo 🔩 Pezzo o Esci.");
     } finally { inCambio = false; }
   }
+  function urlConModo(m) { const u = new URL(location.href); u.searchParams.set("modo", m); return u.toString(); }
   /** 🔩 → 📍: si fermano TUTTE le tracce video prima di requestSession (che deve partire dal tocco). */
   function vaiASegnaposto() {
     if (modoAttivo !== "2d" || inCambio) return;
     inCambio = true;
-    cambio = { verso: "segnaposto", t0: performance.now() };
-    passo("cambio → Segnaposto: fermo la fotocamera normale");
+    const x = iniziaCambio("segnaposto");
+    passo("fermo la fotocamera normale");
     ferma2D();
     svuotaScena();
     primoDetectAR = false;
+    if (x === "C") { passo("ricarico la pagina in modo Segnaposto"); location.replace(urlConModo("ar")); return; }
     avviaAR().then(() => avviso("Modo Segnaposto: inquadra UN cartello e ricompaiono tutte le piazzole della mappa. I pezzi letti in modo Pezzo non hanno il pallino agganciato."))
       .catch((e) => { passo("ERRORE requestSession: " + e.message); sessione = null; avvia2D(`La realtà aumentata non riparte (${e.message}).`); })
       .finally(() => { inCambio = false; });
@@ -1210,7 +1271,10 @@
     $("tastoSegnaposto").addEventListener("click", vaiASegnaposto);
     $("tastoZoom").addEventListener("click", zoom);
     $("tasto4k").addEventListener("click", scelta4k);
+    $("tastoRapporto").addEventListener("click", apriRapporto);
+    $("tastoRapporto2").addEventListener("click", apriRapporto);
     mostraScatola();
+    mostraStrategie();
     $("tastoDettagli").addEventListener("click", () => cambiaModo(S.modo === "dettagli" ? "solo" : "dettagli"));
     $("tastoDiagnosi").addEventListener("click", () => {
       diagnosi = !diagnosi;
@@ -1222,27 +1286,90 @@
     // i tocchi sui tasti non devono diventare "select" della realtà aumentata
     $("scena").addEventListener("beforexrselect", (e) => e.preventDefault());
     if (new URLSearchParams(location.search).get("demo") === "stati") { demoStati(); return; }
-    controllaSupporto();
+    const modoUrl = new URLSearchParams(location.search).get("modo");
+    if (modoUrl) { const u = new URL(location.href); u.searchParams.delete("modo"); history.replaceState(null, "", u.toString()); }
+    controllaSupporto().then(() => {
+      if (modoUrl === "pezzo" && lettore) { passo("avvio diretto in modo Pezzo (dopo la ricarica)"); avvia2D(""); }
+      else if (modoUrl === "ar") {
+        leggiCambioAr = true;
+        $("avvia").textContent = "▶ Torna in 📍 Segnaposto (la mappa è salvata)";
+        avviso("Tocca il tasto blu per tornare in realtà aumentata: la realtà aumentata parte solo da un tocco.");
+      }
+    });
   });
-  /** Alla riapertura: se l'ultima volta la pagina NON si è chiusa pulita, si dice dove si era fermata. */
+  /** All'avvio: com'è andata l'ultima volta (pulita / caduta e dove), con quale strategia di cambio, e quale si usa adesso. */
   function mostraScatola() {
     const nav = (performance.getEntriesByType && performance.getEntriesByType("navigation")[0]) || {};
     const prec = scatolaPrecedente;
-    passo(`pagina aperta (${nav.type || "?"})`);
-    if (!prec || prec.finita || !prec.passi || !prec.passi.length) return;
-    const ultimi = prec.passi.slice(-8);
-    const u = ultimi[ultimi.length - 1];
-    const testo = `L'ultima volta si è fermata a: «${u.p}» (ore ${u.ora}, memoria ${u.mem}).\n` +
-      `Apertura di adesso: ${nav.type === "reload" ? "RICARICATA (spesso dopo un crash di Chrome)" : nav.type || "?"} · memoria del telefono ${navigator.deviceMemory ? navigator.deviceMemory + " GB" : "n.d."}\n` +
-      `Ultimi passi:\n` + ultimi.map((x) => `${x.ora} · ${x.p} · ${x.mem}`).join("\n");
+    passo(`pagina aperta (${nav.type || "?"}) ${location.search || ""}`);
+    let caduta = null, testo = "";
+    const ult = prec && prec.passi && prec.passi.length ? prec.passi[prec.passi.length - 1] : null;
+    if (cambioPrecedente) {
+      // un cambio era in corso: o continua (strategia C, prima apertura dopo la ricarica) o è caduto
+      const continua = cambioPrecedente.strategia === "C" && (prec ? prec.finita : true) && !cambioPrecedente.aperture;
+      if (continua) { scriviJson(CHIAVE_CAMBIO, Object.assign({}, cambioPrecedente, { aperture: 1 })); passo("cambio C: pagina ricaricata, continuo"); }
+      else { caduta = cambioPrecedente.strategia; segnaStrategia(caduta, "cadute"); scriviJson(CHIAVE_CAMBIO, null); passo(`⛔ caduta durante il cambio con la strategia ${caduta}`); }
+    }
+    if (caduta) {
+      const prossima = ORDINE_SICUREZZA.find((x) => !(statStrategie[x] && statStrategie[x].cadute)) || "C";
+      S.strategia = prossima; salva();
+      testo = `⛔ L'ultima volta Chrome è CADUTO durante il cambio di modo (strategia ${caduta}: ${STRATEGIE[caduta]}).\n`;
+      testo += `Ho scelto per adesso la strategia ${prossima}: ${STRATEGIE[prossima]}.\n`;
+    }
+    if (prec && !prec.finita && ult) testo += `L'ultima volta si è fermata a: «${ult.p}» (ore ${ult.ora}, memoria ${ult.mem}).\n`;
+    else if (!caduta) testo += prec ? `L'ultima volta: chiusa pulita (${ult ? ult.p : "?"}).\n` : "Prima apertura su questo telefono.\n";
+    testo += `Apertura di adesso: ${nav.type === "reload" ? "RICARICATA" : nav.type || "?"}${location.search.includes("modo=") ? " (ricarica voluta dal cambio di modo)" : nav.type === "reload" ? " (spesso dopo un crash di Chrome)" : ""} · strategia di cambio: ${S.strategia} · memoria del telefono ${navigator.deviceMemory ? navigator.deviceMemory + " GB" : "n.d."}`;
+    if (prec && !prec.finita && prec.passi) testo += "\nUltimi passi:\n" + prec.passi.slice(-12).map((x) => `${x.ora} · ${x.p} · ${x.mem}`).join("\n");
     $("scatolaTesto").textContent = testo;
     $("scatola").hidden = false;
-    $("scatolaCopia").onclick = () => {
-      const ok = () => { $("scatolaCopia").textContent = "Copiato ✓"; };
-      if (navigator.clipboard) navigator.clipboard.writeText(testo).then(ok, () => {});
-      else { const r = document.createRange(); r.selectNode($("scatolaTesto")); getSelection().removeAllRanges(); getSelection().addRange(r); document.execCommand("copy"); ok(); }
-    };
+    $("scatola").classList.toggle("pulita", !caduta && !(prec && !prec.finita));
+    $("scatolaCopia").onclick = () => copia(testo, $("scatolaCopia"));
     $("scatolaChiudi").onclick = () => { $("scatola").hidden = true; };
+  }
+  function copia(testo, tasto) {
+    const ok = () => { if (tasto) tasto.textContent = "Copiato ✓"; };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(testo).then(ok, () => { tasto.textContent = "Selezionalo a mano"; });
+  }
+  // ── 📋 RAPPORTO completo, sempre disponibile ──
+  let gpu = "n.d.";
+  try { const c = document.createElement("canvas"); const g = c.getContext("webgl"); const e = g && g.getExtension("WEBGL_debug_renderer_info"); if (e) gpu = `${g.getParameter(e.UNMASKED_VENDOR_WEBGL)} · ${g.getParameter(e.UNMASKED_RENDERER_WEBGL)}`; } catch (e) { /* niente */ }
+  async function rapporto() {
+    let alta = {};
+    try { if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) alta = await navigator.userAgentData.getHighEntropyValues(["model", "platformVersion", "fullVersionList"]); } catch (e) { /* niente */ }
+    const r = [];
+    r.push(`RAPPORTO VISIONE AR · ${new Date().toISOString()} · ${location.href}`);
+    r.push(`telefono: ${alta.model || "?"} · Android ${alta.platformVersion || "?"} · ${(alta.fullVersionList || []).map((b) => b.brand + " " + b.version).join(", ") || navigator.userAgent}`);
+    r.push(`userAgent: ${navigator.userAgent}`);
+    r.push(`GPU: ${gpu} · memoria del telefono ${navigator.deviceMemory || "?"} GB · memoria JS ${memoria()}`);
+    r.push(`AR: possibile ${arPossibile} · funzioni ${JSON.stringify(funzioni)} · spazio ${spazioTipo || "–"} · camera AR ${risoluzione}`);
+    r.push(`Pezzo: camera ${camInfo.risoluzione} · fuoco ${camInfo.fuoco} · zoom ${camInfo.zoom} · focale ${focale ? Math.round(focale.f) + " px (" + focale.w + "×" + focale.h + ")" : "non misurata"}`);
+    r.push(`modo adesso: ${modoAttivo || "inizio"} · cambi ms: ${JSON.stringify(cambioMs)} · strategia ${S.strategia} · esiti: ${JSON.stringify(statStrategie)}`);
+    r.push(`impostazioni: ${JSON.stringify(S)}`);
+    r.push(`mappa: ${mappa ? JSON.stringify(mappa) : "nessuna"}`);
+    r.push(`errori (${errori.length}):`); for (const e of errori.slice(-20)) r.push("  " + e);
+    r.push(`passi (ultimi ${Math.min(200, scatola.passi.length)}):`); for (const x of scatola.passi.slice(-200)) r.push(`  ${x.ora} · ${x.p} · ${x.mem}`);
+    return r.join("\n");
+  }
+  async function apriRapporto() {
+    const t = await rapporto();
+    $("rapportoTesto").textContent = t;
+    $("rapporto").hidden = false;
+    $("rapportoCopia").textContent = "📋 Copia";
+    $("rapportoCopia").onclick = () => copia(t, $("rapportoCopia"));
+    $("rapportoChiudi").onclick = () => { $("rapporto").hidden = true; };
+  }
+  function mostraStrategie() {
+    const box = $("strategie");
+    if (!box) return;
+    box.innerHTML = Object.entries(STRATEGIE).map(([k, v]) => {
+      const st = statStrategie[k] || { riuscite: 0, cadute: 0 };
+      return `<button data-strategia="${k}" class="${S.strategia === k ? "scelto" : ""}">${k}: ${esc(v)}<br><small>riuscite ${st.riuscite} · ⛔ cadute ${st.cadute}</small></button>`;
+    }).join("");
+    box.querySelectorAll("[data-strategia]").forEach((b) => b.onclick = () => {
+      S.strategia = b.dataset.strategia; salva(); passo("strategia scelta a mano: " + S.strategia);
+      if (S.strategia === "D") avviso("⚠ La D è quella che ha fatto cadere Chrome il 13/12: usala solo per confronto.", "giallo");
+      mostraStrategie();
+    });
   }
   window.__visione = { scatola: () => scatola, pezzi, cartelli, S, verso: () => capovolta, mappa: () => mappa, diag: () => diagPezzo, cambioMs: () => cambioMs, modo: () => modoAttivo, stato: () => ({ modo: modoAttivo, lettore: nomeLettore, pezzi: pezzi.length }) };
 })();
