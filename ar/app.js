@@ -53,14 +53,17 @@
   // C: RICARICA la pagina in modo Pezzo (?modo=pezzo): GPU e fotocamera pulite per forza. Predefinita.
   // D: quella del 13/12 (loseContext + 150 ms): ha fatto cadere Chrome sul Pixel. Solo per confronto.
   const STRATEGIE = {
-    A: "spegnimento ordinato + 1 s senza GL, poi pulizia e fotocamera (predefinita)",
+    A: "spegnimento ordinato (ancore liberate PRIMA della fine) + 1 s, poi fotocamera (predefinita)",
+    G: "spegnimento ordinato, poi SOLO la ricarica in modo Pezzo (niente DOM/canvas/fullscreen dopo la fine)",
+    H: "PROVA: dopo la fine solo togliere il canvas WebGL dal DOM, poi ricarica",
+    I: "PROVA: dopo la fine solo uscire dal fullscreen, poi ricarica",
     E: "ricarica la pagina con la sessione AR ancora aperta (niente session.end)",
-    F: "PROVA: spegnimento ordinato e uscita, senza fotocamera (cade anche solo uscendo?)",
+    F: "PROVA: spegnimento ordinato e uscita, senza fotocamera",
     B: "spegnimento ordinato + 1,5 s, niente pulizia",
-    C: "spegnimento ordinato, poi ricarica la pagina in modo Pezzo",
+    C: "spegnimento ordinato, poi ricarica in modo Pezzo (con DOM prima)",
     D: "⚠ quella caduta il 13/12 (end subito + loseContext + 150 ms), solo confronto",
   };
-  const ORDINE_SICUREZZA = ["A", "E", "F", "B", "C", "D"];
+  const ORDINE_SICUREZZA = ["G", "A", "E", "H", "I", "F", "B", "C", "D"];
   const CHIAVE_CADUTE = "visione-ar-strategie", CHIAVE_CAMBIO = "visione-ar-cambio";
   const leggiJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || "null") || d; } catch (e) { return d; } };
   const scriviJson = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* pazienza */ } };
@@ -248,11 +251,11 @@
 
   // ───────────────────────── AZZERA ─────────────────────────
   function azzera() {
-    for (const p of pezzi.splice(0)) { if (p.ancora && p.ancora.delete) try { p.ancora.delete(); } catch (e) { /* già andata */ } p.el.remove(); }
+    for (const p of pezzi.splice(0)) { if (sessione && p.ancora && p.ancora.delete) try { p.ancora.delete(); } catch (e) { /* già andata */ } p.el.remove(); }
     for (const k of Object.keys(cartelli)) {
       const c = cartelli[k];
-      if (c.ancora && c.ancora.delete) try { c.ancora.delete(); } catch (e) { /* già andata */ }
-      if (c.sorgenteGiu) try { c.sorgenteGiu.cancel(); } catch (e) { /* già andata */ }
+      if (sessione && c.ancora && c.ancora.delete) try { c.ancora.delete(); } catch (e) { /* già andata */ }
+      if (sessione && c.sorgenteGiu) try { c.sorgenteGiu.cancel(); } catch (e) { /* già andata */ }
       if (c.targa) c.targa.remove();
       if (c.el) c.el.remove();
       delete cartelli[k];
@@ -260,7 +263,7 @@
     for (const k of Object.keys(risposte)) delete risposte[k];
     distanzeCartello.length = 0; domandaAperta = null; $("domanda").hidden = true;
     osservazioni.clear();
-    for (const a of attese.splice(0)) if (a.sorgente) try { a.sorgente.cancel(); } catch (e) { /* già andata */ }
+    for (const a of attese.splice(0)) if (sessione && a.sorgente) try { a.sorgente.cancel(); } catch (e) { /* già andata */ }
     avviso("Azzerato: nessun pallino, nessuna piazzola.");
   }
 
@@ -411,11 +414,14 @@
     avviso(`Realtà aumentata avviata (${spazioTipo}${funzioni.hit ? ", hit-test" : ""}${funzioni.ancore ? ", ancore" : ""}${funzioni.piani ? ", piani" : ""}).`);
     sessione.addEventListener("end", () => {
       passo(`evento 'end' della sessione AR ricevuto (frame ${numFrame}, detect in corso: ${inLettura ? "SÌ" : "no"}, readPixels in corso: no — è sincrono dentro il fotogramma)`);
+      dopoEnd = true;
+      if (window.__guastoXrDopoEnd) for (const an of (window.__ancoreTenute || []).splice(0)) an.delete(); // SOLO per la prova: il vecchio errore
       if (window.__guastoGlDopoEnd && gl) gl.clear(gl.COLOR_BUFFER_BIT); // SOLO per la prova: il guasto finto «tocco GL dopo end»
-      modoAttivo = null; sessione = null; document.body.classList.remove("in-ar");
+      passo("dopo end: variabili a null (solo JavaScript)");
+      modoAttivo = null; sessione = null;
       binding = null; strato3d = null; spazio = null; // il contesto GL resta (si riusa)
-      if (fineSessione) { const f = fineSessione; fineSessione = null; f(); }
-      else if (!(cambio && cambio.verso === "pezzo")) mostraInizio();
+      if (fineSessione) { passo("dopo end: sveglio chi aspetta la fine"); const f = fineSessione; fineSessione = null; f(); }
+      else if (!(cambio && cambio.verso === "pezzo")) { passo("dopo end: prima di togliere la classe in-ar (DOM)"); document.body.classList.remove("in-ar"); passo("dopo end: prima di mostraInizio (DOM)"); mostraInizio(); }
     });
     sessione.requestAnimationFrame(fotogramma);
     passo("sessione AR partita");
@@ -660,7 +666,7 @@
   }
 
   // ── SPEGNIMENTO ORDINATO (prima di session.end): niente camera, 3 fotogrammi vuoti, detect finito, GL sbloccato ──
-  let numFrame = 0, chiudendo = null, glVietatoFino = 0; // chiudendo = { vuoti, finito: fn }
+  let numFrame = 0, chiudendo = null, glVietatoFino = 0, dopoEnd = false; // chiudendo = { vuoti, finito: fn }
   const glPermesso = () => performance.now() >= glVietatoFino;
   function fotogramma(t, frame) {
     if (!sessione) return;
@@ -887,10 +893,12 @@
   }
   const tela2d = document.createElement("canvas");
   async function avvia2D(motivo) {
+    passo("avvia2D: prima di cambiare classi e pannelli (DOM)");
     modoAttivo = "2d";
     document.body.classList.add("in-2d");
     nascondiInizio();
     aggiornaTastiModo();
+    passo("avvia2D: DOM a posto");
     const spiega = mappa ? "Modo PEZZO: fotocamera normale (a fuoco). Verde/rosso solo se si vede anche un cartello. I pezzi letti qui NON hanno il pallino agganciato." : "Modo PEZZO senza mappa dei segnaposti: solo pallini cobalto. (La mappa si fa in modo Segnaposto.)";
     fisso((motivo ? motivo + " " : "") + spiega);
     // PRUDENTE: 1920×1080 al primo colpo (il 4K solo a mano, col tasto 📷 4K), il fuoco dopo, in try/catch
@@ -1084,19 +1092,38 @@
   }
 
   // ───────────────────────── i due modi: 📍 Segnaposto (AR) / 🔩 Pezzo (fotocamera normale) ─────────────────────────
+  /**
+   * Gli oggetti di WebXR (ancore, sorgenti di hit-test) si liberano SOLO a sessione viva, PRIMA di session.end().
+   * Prova del Pixel (4 cadute su 4): la prima istruzione dopo l'ultimo passo scritto era sempre svuotaScena(),
+   * che chiamava XRAnchor.delete() e XRHitTestSource.cancel() su una sessione già FINITA.
+   */
+  function liberaOggettiXr() {
+    const tutti = [...pezzi.map((p) => ["pezzo " + p.codice, p]), ...Object.values(cartelli).map((c) => ["cartello " + c.numero, c])];
+    for (const [nome, o] of tutti) {
+      if (window.__guastoXrDopoEnd && o.ancora) { (window.__ancoreTenute = window.__ancoreTenute || []).push(o.ancora); o.ancora = null; continue; } // SOLO prova
+      if (o.ancora && o.ancora.delete) { passo(`prima di XRAnchor.delete (${nome})`); try { o.ancora.delete(); } catch (e) { passo("errore: " + e.message); } passo("dopo XRAnchor.delete"); }
+      o.ancora = null;
+      if (o.sorgenteGiu) { passo(`prima di XRHitTestSource.cancel (${nome})`); try { o.sorgenteGiu.cancel(); } catch (e) { passo("errore: " + e.message); } passo("dopo cancel"); }
+      o.sorgenteGiu = null;
+    }
+    for (const a of attese.splice(0)) if (a.sorgente) { passo("prima di XRHitTestSource.cancel (lettura in attesa)"); try { a.sorgente.cancel(); } catch (e) { passo("errore: " + e.message); } passo("dopo cancel"); }
+  }
+  /** Svuota la scena. Dopo la fine della sessione: SOLO JavaScript e DOM, MAI oggetti WebXR (si lasciano andare). */
   function svuotaScena() {
-    for (const p of pezzi.splice(0)) { if (p.ancora && p.ancora.delete) try { p.ancora.delete(); } catch (e) { /* già andata */ } p.el.remove(); }
+    const n = pezzi.length + Object.keys(cartelli).length;
+    passo(`svuotaScena: prima di togliere ${n} pallini dal DOM (nessuna chiamata WebXR)`);
+    for (const p of pezzi.splice(0)) { p.ancora = null; p.el.remove(); }
     for (const k of Object.keys(cartelli)) {
       const c = cartelli[k];
-      if (c.ancora && c.ancora.delete) try { c.ancora.delete(); } catch (e) { /* già andata */ }
-      if (c.sorgenteGiu) try { c.sorgenteGiu.cancel(); } catch (e) { /* già andata */ }
+      c.ancora = null; c.sorgenteGiu = null;
       if (c.targa) c.targa.remove();
       if (c.el) c.el.remove();
       delete cartelli[k];
     }
-    for (const a of attese.splice(0)) if (a.sorgente) try { a.sorgente.cancel(); } catch (e) { /* già andata */ }
+    attese.length = 0;
     osservazioni.clear();
     allineata = false;
+    passo("svuotaScena: fatto");
   }
   function aggiornaTastiModo() {
     $("tastoSegnaposto").classList.toggle("scelto", modoAttivo === "ar");
@@ -1117,7 +1144,9 @@
       while (inLettura && performance.now() - t0 < 4000) await new Promise((ok) => setTimeout(ok, 30));
       passo(inLettura ? "detect ancora in corso dopo 4 s: vado avanti" : "detect finito");
     }
-    // 3. GL sbloccato e finito
+    // 3. ancore e sorgenti di hit-test liberate ORA, a sessione viva (dopo 'end' mai più)
+    liberaOggettiXr();
+    // 4. GL sbloccato e finito
     if (gl && !gl.isContextLost()) {
       passo("prima di bindTexture(null) / bindFramebuffer(null) / gl.finish()");
       try { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.finish(); } catch (e) { passo("ERRORE GL: " + e.message); }
@@ -1173,17 +1202,45 @@
         await Promise.race([finita, new Promise((ok) => setTimeout(ok, 3000))]);
         svuotaScena(); rilasciaGl(); await attesa(150); await avvia2D(""); return;
       }
+      const dest = urlConModo("pezzo"); // calcolato PRIMA della fine
+      if (x === "G") {
+        // G: dopo 'end' NIENTE (né DOM, né overlay, né canvas, né fullscreen): solo la ricarica
+        await chiudiSessioneOrdinata();
+        passo("G: prima di location.replace (unica istruzione dopo l'attesa)");
+        location.replace(dest);
+        return;
+      }
       await chiudiSessioneOrdinata();
+      if (x === "H" || x === "I") {
+        if (x === "H") {
+          const tela = gl && gl.canvas;
+          passo(`H: prima di togliere il canvas WebGL dal DOM (è nel DOM: ${tela && tela.isConnected ? "sì" : "no"})`);
+          if (tela && tela.isConnected) tela.remove();
+          passo("H: dopo");
+        } else {
+          passo(`I: prima di exitFullscreen (attivo: ${document.fullscreenElement ? "sì" : "no"})`);
+          if (document.fullscreenElement) await document.exitFullscreen().catch((e) => passo("exitFullscreen errore: " + e.message));
+          passo("I: dopo");
+        }
+        await attesa(2000);
+        passo(`${x}: sopravvissuto, ora la ricarica`);
+        location.replace(dest);
+        return;
+      }
+      passo("dopo l'attesa: prima di togliere la classe in-ar (DOM)");
+      document.body.classList.remove("in-ar");
       svuotaScena();
       if (x === "F") {
         passo("prova F: solo uscita, resto sulla pagina iniziale");
-        cambioRiuscito(); cambio = null; mostraInizio();
+        cambioRiuscito(); cambio = null;
+        passo("F: prima di mostraInizio (DOM)"); mostraInizio();
         avviso("Prova F riuscita: uscendo dalla realtà aumentata Chrome NON cade. Ora prova la strategia A o E.");
         return;
       }
-      if (x === "C") { passo("ricarico la pagina in modo Pezzo"); location.replace(urlConModo("pezzo")); return; }
+      if (x === "C") { passo("ricarico la pagina in modo Pezzo"); location.replace(dest); return; }
       if (x === "A") puliziaUnoPerUno();
       else if (x === "B") await attesa(500); // B: niente pulizia (1000 + 500 = 1500 ms)
+      passo("prima di avvia2D");
       await avvia2D("");
     } catch (e) {
       passo("ERRORE nel cambio → Pezzo: " + e.message);
@@ -1200,7 +1257,7 @@
     ferma2D();
     svuotaScena();
     primoDetectAR = false;
-    if (x === "C" || x === "E") { passo("ricarico la pagina in modo Segnaposto"); location.replace(urlConModo("ar")); return; }
+    if (["C", "E", "G", "H", "I"].includes(x)) { passo("ricarico la pagina in modo Segnaposto"); location.replace(urlConModo("ar")); return; }
     avviaAR().then(() => avviso("Modo Segnaposto: inquadra UN cartello e ricompaiono tutte le piazzole della mappa. I pezzi letti in modo Pezzo non hanno il pallino agganciato."))
       .catch((e) => { passo("ERRORE requestSession: " + e.message); sessione = null; avvia2D(`La realtà aumentata non riparte (${e.message}).`); })
       .finally(() => { inCambio = false; });
@@ -1364,7 +1421,7 @@
     const ult = prec && prec.passi && prec.passi.length ? prec.passi[prec.passi.length - 1] : null;
     if (cambioPrecedente) {
       // un cambio era in corso: o continua (strategia C, prima apertura dopo la ricarica) o è caduto
-      const continua = (cambioPrecedente.strategia === "C" || cambioPrecedente.strategia === "E") && (prec ? prec.finita : true) && !cambioPrecedente.aperture;
+      const continua = ["C", "E", "G", "H", "I"].includes(cambioPrecedente.strategia) && (prec ? prec.finita : true) && !cambioPrecedente.aperture;
       if (continua) { scriviJson(CHIAVE_CAMBIO, Object.assign({}, cambioPrecedente, { aperture: 1 })); passo(`cambio ${cambioPrecedente.strategia}: pagina ricaricata, continuo`); }
       else { caduta = cambioPrecedente.strategia; segnaStrategia(caduta, "cadute"); scriviJson(CHIAVE_CAMBIO, null); passo(`⛔ caduta durante il cambio con la strategia ${caduta}`); }
     }
@@ -1407,6 +1464,12 @@
     for (const k of ORDINE_SICUREZZA) { const v = statStrategie[k] || { riuscite: 0, cadute: 0 }; r.push(`  ${k}${S.strategia === k ? " ◀ in uso" : ""}: ${v.riuscite} / ${v.cadute} · ${STRATEGIE[k]}`); }
     r.push(`impostazioni: ${JSON.stringify(S)}`);
     r.push(`mappa: ${mappa ? JSON.stringify(mappa) : "nessuna"}`);
+    const iEnd = scatola.passi.map((x) => x.p).lastIndexOf(scatola.passi.map((x) => x.p).filter((p) => p.startsWith("evento 'end'")).pop());
+    r.push("istruzioni eseguite dopo l'ultimo 'end' di questa pagina:");
+    if (iEnd >= 0) for (const x of scatola.passi.slice(iEnd, iEnd + 30)) r.push(`  ${x.ora} · ${x.p}`); else r.push("  (nessun 'end' in questa pagina)");
+    const prec = scatolaPrecedente && scatolaPrecedente.passi ? scatolaPrecedente.passi : [];
+    const jEnd = prec.map((x) => x.p).lastIndexOf(prec.map((x) => x.p).filter((p) => p.startsWith("evento 'end'")).pop());
+    if (jEnd >= 0) { r.push("…e nella pagina precedente (dopo il suo ultimo 'end'):"); for (const x of prec.slice(jEnd, jEnd + 30)) r.push(`  ${x.ora} · ${x.p}`); }
     r.push(`errori (${errori.length}):`); for (const e of errori.slice(-20)) r.push("  " + e);
     r.push(`passi (ultimi ${Math.min(200, scatola.passi.length)}):`); for (const x of scatola.passi.slice(-200)) r.push(`  ${x.ora} · ${x.p} · ${x.mem}`);
     return r.join("\n");
