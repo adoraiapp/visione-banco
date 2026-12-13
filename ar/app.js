@@ -403,7 +403,8 @@
           : window.jsQR ? G.controllaVersione(vAttesa, G.versioneDaJsqr(jsqrSulRitaglio(lettura.img, angoliLetti)))
             : { ok: false, motivo: "jsQR non caricato: versione del QR non verificata" };
       }
-      const attesa = { tipo: info.tipo, info, raggio, dQr, posQr, camPos: raggio.origine, fotogrammi: 0, sorgente: null, versione: ctrlV };
+      const attesa = { tipo: info.tipo, info, raggio, dQr, posQr, camPos: raggio.origine, fotogrammi: 0, sorgente: null, versione: ctrlV,
+        angoli: l.angoli, w: lettura.w, h: lettura.h, foto };
       if (funzioni.hit) {
         const o = raggio.origine, d = raggio.direzione;
         const base = { space: spazio, offsetRay: new XRRay({ x: o[0], y: o[1], z: o[2], w: 1 }, { x: d[0], y: d[1], z: d[2], w: 0 }) };
@@ -460,27 +461,39 @@
     // (N69) a che distanza si legge il cartello dentro l'AR: si misura e si mostra
     distanzeCartello.push(a.dQr);
     if (c) { c.ultimaDist = a.dQr; c.maxDist = Math.max(c.maxDist || 0, a.dQr); }
-    const dir = G.normaleCartello(prof.incerta ? null : normaleHit, a.posQr, a.camPos);
     if (c && c.n && G.lunghezza(G.diff(c.pos, a.posQr)) <= S.sogliaUnione) return; // già fatto
     if (!c) { c = cartelli[numero] = { numero, targa: creaTarga(numero), el: creaPallino(), ultimaDist: a.dQr, maxDist: a.dQr }; }
+    // L'ORIENTAMENTO dai 4 angoli del QR (lato noto 150 mm + intrinseci della vista): il muro di ARCore non serve
+    const or = G.orientaCartello({ angoli: a.angoli, w: a.w, h: a.h, capovolta, proiezione: a.foto.proiezione, posa: a.foto.posa, latoM: D.LATO_CARTELLO_MM / 1000, centro: a.posQr });
+    c.orienta = or;
     // i numeri per la DIAGNOSI
     c.dQr = a.dQr; c.dHit = dHit;
     c.gradiMuro = normaleHit ? (Math.asin(Math.min(1, Math.abs(normaleHit[1]) / (G.lunghezza(normaleHit) || 1))) * 180) / Math.PI : null;
+    // il muro di ARCore e l'hit-test, SE ci sono, solo come conferma
+    c.dubbio = "";
+    if (dHit != null) {
+      const nMuro = G.normaleCartello(normaleHit, a.posQr, a.camPos, 15).n;
+      const nPnp = G.normalizza([or.n[0], 0, or.n[2]]);
+      const scarto = nMuro && nPnp ? (Math.acos(Math.min(1, Math.abs(G.punto(nMuro, nPnp)))) * 180) / Math.PI : null;
+      if (prof.incerta) c.dubbio = `profondità: grandezza ${fmt(a.dQr)} m, hit-test ${fmt(dHit)} m: non tornano`;
+      else if (scarto != null && scarto > 15) c.dubbio = `direzione: angoli del QR e muro di ARCore differiscono di ${Math.round(scarto)}°`;
+    }
     if (c.ancora && c.ancora.delete) try { c.ancora.delete(); } catch (e) { /* già andata */ }
     c.ancora = null;
-    c.n = dir.n; c.nLocale = dir.n; c.fonteN = dir.fonte; c.dist = a.dQr;
     await aggancia(c, a.posQr, frame);
-    if (!dir.n) {
-      c.motivo = prof.controllo === "assente"
-        ? "il telefono non ha ancora riconosciuto il MURO dietro al cartello: muoviti piano davanti al muro e rileggi il cartello"
-        : prof.incerta
-          ? `grandezza del QR: ${fmt(a.dQr)} m, hit-test sul muro: ${fmt(dHit)} m: non d'accordo`
-          : "nessun muro dritto dietro (pilastro, palo o cartello storto)";
+    c.dist = a.dQr;
+    if (or.storto || or.ambiguo) {
+      c.n = null; c.nLocale = null; c.fonteN = "angoli del QR";
+      c.motivo = or.storto
+        ? `cartello storto (inclinato di ${Math.round(Math.abs(or.phi))}°): appendilo dritto`
+        : `da qui la direzione del cartello è incerta (${Math.round(or.psi)}° o ${Math.round(or.psiOpposto)}°): avvicinati a 2-3 m e rileggilo`;
       avviso(`Cartello ${numero}: ${c.motivo}. La piazzola NON si disegna.`, "giallo");
       return;
     }
+    const nOr = G.normalizza([or.n[0], 0, or.n[2]]);
+    c.n = nOr; c.nLocale = nOr; c.fonteN = "angoli del QR";
     c.motivo = "";
-    avviso(`Piazzola ${numero}: ${fmt(S.L)}×${fmt(S.P)} m davanti al cartello.`);
+    avviso(`Piazzola ${numero}: ${fmt(S.L)}×${fmt(S.P)} m davanti al cartello${c.dubbio ? " (DA CONFERMARE: " + c.dubbio + ")" : ""}.`, c.dubbio ? "giallo" : "info");
     // il pavimento: hit-test verso il BASSO dal cartello (resta acceso finché trova)
     if (funzioni.hit && !c.sorgenteGiu) {
       try {
@@ -581,10 +594,10 @@
       const pos = posAttuale(c, frame);
       if (c.sorgenteGiu) {
         const r = frame.getHitTestResults(c.sorgenteGiu);
-        if (r.length) { c.hitGiu = r[0].getPose(spazio).transform.position.y; try { c.sorgenteGiu.cancel(); } catch (e) { /* già andata */ } c.sorgenteGiu = null; }
+        if (r.length) c.hitGiu = r[0].getPose(spazio).transform.position.y; // resta acceso: il primo colpo può essere un riflesso
       }
-      const pav = G.scegliPavimento({ yCartello: pos[1], hitGiu: c.hitGiu, pianiOrizzontali: piani, localFloor: spazioTipo === "local-floor" });
-      c.yPav = pav.y; c.fontePav = pav.fonte;
+      const pav = G.scegliPavimento({ yTelefono: view.transform.position.y, yCartello: pos[1], hitGiu: c.hitGiu, pianiOrizzontali: piani, localFloor: spazioTipo === "local-floor" });
+      c.yPav = pav.y; c.fontePav = pav.fonte; c.scartati = pav.scartati;
       // la piazzola: solo col muro E col pavimento trovato davvero (mai in aria)
       if (c.n && pav.y !== null) { c.rec = G.creaRecinto(pos, c.n, pav.y, S.L, S.P); recinti[c.numero] = c.rec; } else c.rec = null;
     }
@@ -610,6 +623,8 @@
   /** I pallini (DOM, sempre sopra a tutto) messi dove cade il loro punto nello spazio. */
   function aggiornaDom(ctx) {
     const W = window.innerWidth, H = window.innerHeight;
+    // i pallini stanno fra la barra in alto e i tasti in basso (mai sotto la barra dei numeri)
+    const lim = { alto: $("testa").getBoundingClientRect().bottom, basso: $("barra").getBoundingClientRect().top };
     const stati = new Map();
     const letti = {};
     for (const c of Object.values(cartelli)) if (c.pos) letti[c.numero] = { pos: c.pos, haPiazzola: !!c.rec };
@@ -622,6 +637,9 @@
         // (W) lato del QR non certo (−15 % / +6 %): il caso peggiore entra nella fascia
         fasciaExtra: p.latoCerto ? 0 : G.erroreLato(p.dist || 0),
       };
+      // una piazzola «da confermare» (ARCore non torna con gli angoli del QR) non dà né verdi né rossi
+      const dubbi = Object.values(cartelli).filter((c) => c.rec && c.dubbio && G.posizioneNelRecinto(c.rec, p.pos || [0, 0, 0], S.fascia).esito !== "fuori");
+      if (dubbi.length && !opz.profonditaIncerta) { opz.profonditaIncerta = true; opz.motivoIncerta = `piazzola ${dubbi[0].numero} da confermare: ${dubbi[0].dubbio}`; }
       let st = G.statoPezzo(seg, p.pos || [0, 0, 0], ctx ? ctx.recinti : {}, opz);
       if (st.stato === "verde") {
         // (N69) al PRIMO verde di una piazzola: la domanda sui vicini
@@ -649,7 +667,7 @@
       p.ultimoStato = st.stato;
       if (!ctx || !p.pos) { p.el.style.display = "none"; continue; }
       const pr = G.proiettaSuSchermo(p.pos, ctx.view.transform.inverse.matrix, ctx.view.projectionMatrix, W, H);
-      const b = G.aBordo(pr, W, H, 30);
+      const b = G.aBordo(pr, W, H, 30, lim.alto, lim.basso);
       p.el.style.display = "";
       p.el.classList.toggle("dichiarato", !!st.dichiarato);
       disegnaPallino(p.el, { x: b.x, y: b.y, aBordo: b.aBordo, stato: st.stato, numero: p.pezzo ? p.pezzo.segnaposto : "?", segno: st.segno, scheda: schedaDi(p, st) });
@@ -659,7 +677,9 @@
       if (!ctx || !c.pos) { c.targa.style.display = "none"; c.el.style.display = "none"; continue; }
       const M = ctx.view.transform.inverse.matrix, Pm = ctx.view.projectionMatrix;
       // il pallino del cartello, sul cartello (giallo se manca il muro)
-      const pc = G.aBordo(G.proiettaSuSchermo(c.pos, M, Pm, W, H), W, H, 30);
+      const prc = G.proiettaSuSchermo(c.pos, M, Pm, W, H);
+      const pc = G.aBordo(prc, W, H, 30, lim.alto, lim.basso);
+      c.schermo = { x: prc.x, y: prc.y, dentro: prc.dentro, davanti: prc.davanti, disegnato: [pc.x, pc.y], aBordo: pc.aBordo };
       c.el.style.display = "";
       disegnaPallino(c.el, {
         x: pc.x, y: pc.y, aBordo: pc.aBordo, stato: !tracciato ? "grigio" : c.n ? "cartello" : "giallo", numero: c.numero, segno: c.n ? "" : "?",
@@ -707,7 +727,11 @@
         if (c.n && q) { const r = scr(G.somma(piede, c.n)); if (r) svg.push(`<line x1="${q[0]}" y1="${q[1]}" x2="${r[0]}" y2="${r[1]}" stroke="#FF8A00" stroke-width="4"/><text x="${r[0] + 6}" y="${r[1]}" fill="#FF8A00" font-size="13" font-weight="700">1 m davanti al muro</text>`); }
       }
       righe.push(`CARTELLO ${c.numero}: punto (${c.pos.map((v) => fmt(v)).join("; ")}) · profondità da grandezza ${fmt(c.dQr || 0)} m · da hit-test ${c.dHit == null ? "—" : fmt(c.dHit) + " m"}` +
-        ` · muro ${c.gradiMuro == null ? "—" : Math.round(c.gradiMuro) + "° dalla verticale"} (normale: ${c.fonteN || "—"})` +
+        (c.orienta ? ` · orientamento dagli angoli: giro ${Math.round(c.orienta.psi)}°, inclinazione ${Math.round(c.orienta.phi)}°, errore ${c.orienta.errore.toFixed(1)} px²${c.orienta.ambiguo ? " (AMBIGUO)" : ""}` : "") +
+        ` · muro di ARCore ${c.gradiMuro == null ? "non trovato (va bene: è solo una conferma)" : Math.round(c.gradiMuro) + "° dalla verticale"}` +
+        (c.dubbio ? ` · DA CONFERMARE: ${c.dubbio}` : "") +
+        (c.scartati && c.scartati.length ? ` · pavimenti scartati: ${c.scartati.map((x) => `y=${fmt(x.y)} (${x.fonte}: ${x.perche})`).join("; ")}` : "") +
+        (c.schermo ? ` · a schermo (${Math.round(c.schermo.x)}, ${Math.round(c.schermo.y)})${c.schermo.dentro ? "" : " FUORI"}${c.schermo.aBordo ? " → disegnato sul bordo (" + c.schermo.disegnato.map(Math.round).join(", ") + ")" : ""}` : "") +
         ` · pavimento ${c.yPav == null ? "NON trovato" : "y=" + fmt(c.yPav) + " (" + c.fontePav + ")"}` +
         (c.yPav != null ? ` · cartello ${fmt(c.pos[1] - c.yPav)} m sopra al pavimento` : "") +
         ` · piazzola ${c.rec ? "SÌ" : "no" + (c.motivo ? ": " + c.motivo : "")}`);

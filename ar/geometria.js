@@ -136,17 +136,19 @@
    * Dove disegnare un pallino FUORI dallo schermo o DIETRO: sul bordo, nella direzione giusta.
    * (Dietro: la proiezione si capovolge, quindi si inverte il verso.)
    */
-  function aBordo(pr, larghezza, altezza, margine) {
-    if (pr.dentro) return { x: pr.x, y: pr.y, aBordo: false };
+  function aBordo(pr, larghezza, altezza, margine, alto, basso) {
+    const m = margine || 0;
+    const y0 = Math.max(m, alto == null ? 0 : alto + m), y1 = Math.min(altezza - m, basso == null ? altezza : basso - m);
+    if (pr.dentro && pr.y >= y0 && pr.y <= y1 && pr.x >= m && pr.x <= larghezza - m) return { x: pr.x, y: pr.y, aBordo: false };
+    if (pr.dentro) return { x: Math.min(larghezza - m, Math.max(m, pr.x)), y: Math.min(y1, Math.max(y0, pr.y)), aBordo: true };
     let dx = pr.nx, dy = pr.ny;
     if (!pr.davanti) { dx = -dx; dy = -dy; }
     if (!isFinite(dx) || !isFinite(dy) || (dx === 0 && dy === 0)) { dx = 0; dy = -1; }
     const k = 1 / Math.max(Math.abs(dx), Math.abs(dy));
     const nx = dx * k, ny = dy * k;
-    const m = margine || 0;
     return {
       x: Math.min(larghezza - m, Math.max(m, ((nx + 1) / 2) * larghezza)),
-      y: Math.min(altezza - m, Math.max(m, ((1 - ny) / 2) * altezza)),
+      y: Math.min(y1, Math.max(y0, ((1 - ny) / 2) * altezza)),
       aBordo: true,
     };
   }
@@ -327,6 +329,62 @@
   }
 
   /**
+   * L'ORIENTAMENTO DEL CARTELLO DAI SUOI 4 ANGOLI (PnP vincolato; il muro di ARCore non serve:
+   * su un muro bianco liscio non lo trova). Il centro 3D viene dalla grandezza (lato noto); si cerca
+   * l'orientamento (giro ψ attorno alla verticale rispetto a «di fronte a chi guarda», inclinazione φ)
+   * il cui quadrato di lato `latoM`, coi lati dritti, riproiettato con gli intrinseci della vista,
+   * cade sugli angoli letti. Gli angoli si confrontano senza badare all'ordine.
+   * Restituisce la normale (verso chi guarda), ψ, φ, l'errore (px²), e due avvisi:
+   * `storto` (|φ| > 15°: cartello non dritto) e `ambiguo` (il ψ col segno opposto spiega quasi
+   * altrettanto bene: succede da lontano, dove la prospettiva è debole).
+   */
+  function orientaCartello(o) {
+    const { w, h, proiezione, posa, latoM, centro } = o;
+    const visti = o.capovolta ? specchiaY(o.angoli, h) : o.angoli; // nell'immagine dritta
+    const vista = inverti(posa);
+    const cam = trasformaPunto(posa, [0, 0, 0]);
+    const versoCam = normalizza([cam[0] - centro[0], 0, cam[2] - centro[2]]) || [0, 0, 1];
+    const lato = vettoriale([0, 1, 0], versoCam); // orizzontale, nel piano del muro di fronte
+    const normaleDa = (psi, phi) => {
+      const c = Math.cos(psi), s = Math.sin(psi);
+      const hz = normalizza(somma(scala(versoCam, c), scala(lato, s)));
+      return [hz[0] * Math.cos(phi), Math.sin(phi), hz[2] * Math.cos(phi)];
+    };
+    const errore = (psi, phi) => {
+      const n = normaleDa(psi, phi);
+      const r = normalizza(vettoriale([0, 1, 0], n));
+      const u = vettoriale(n, r);
+      let e = 0;
+      for (const [a, b] of [[-1, 1], [1, 1], [1, -1], [-1, -1]]) {
+        const p = somma(centro, somma(scala(r, (a * latoM) / 2), scala(u, (b * latoM) / 2)));
+        const pr = proiettaSuSchermo(p, vista, proiezione, w, h);
+        let m = Infinity;
+        for (const v of visti) m = Math.min(m, (v.x - pr.x) ** 2 + (v.y - pr.y) ** 2);
+        e += m;
+      }
+      return e;
+    };
+    const G = Math.PI / 180;
+    const cerca = (psiDa, psiA, passo, phiDa, phiA) => {
+      let best = { e: Infinity, psi: 0, phi: 0 };
+      for (let psi = psiDa; psi <= psiA + 1e-9; psi += passo)
+        for (let phi = phiDa; phi <= phiA + 1e-9; phi += passo) {
+          const e = errore(psi * G, phi * G);
+          if (e < best.e) best = { e, psi, phi };
+        }
+      return best;
+    };
+    const affina = (b) => { let x = b; for (const p of [0.5, 0.1]) x = cerca(x.psi - 4 * p, x.psi + 4 * p, p, x.phi - 4 * p, x.phi + 4 * p); return x; };
+    const best = affina(cerca(-75, 75, 1.5, -30, 30));
+    const opposto = best.psi >= 0 ? affina(cerca(-75, -3, 1.5, -30, 30)) : affina(cerca(3, 75, 1.5, -30, 30));
+    const ambiguo = Math.abs(best.psi) > 8 && opposto.e < best.e * 2 + 4;
+    return {
+      n: normaleDa(best.psi * G, best.phi * G), psi: best.psi, phi: best.phi, errore: best.e,
+      storto: Math.abs(best.phi) > 15, ambiguo, psiOpposto: opposto.psi, erroreOpposto: opposto.e,
+    };
+  }
+
+  /**
    * IL VERSO DELL'IMMAGINE, deciso dal MOVIMENTO (deterministico, nessuna ipotesi sulla texture):
    * con due letture dello stesso QR da due pose diverse, per ogni ipotesi (dritta / capovolta) si
    * ricava il punto 3D dalla prima e lo si riproietta nella seconda. L'ipotesi giusta torna; quella
@@ -383,19 +441,34 @@
   }
 
   /**
-   * L'altezza del PAVIMENTO. Ordine: (1) hit-test verso il basso dal cartello; (2) il piano
-   * ORIZZONTALE più basso sotto al cartello (plane-detection); (3) lo spazio 'local-floor' (y = 0).
-   * MAI una stima: senza pavimento la piazzola non si disegna ({ y: null }, «Inquadra il pavimento»).
-   * Il pavimento deve stare fra 0,3 e 3 m sotto al cartello, se no non vale.
+   * L'altezza del PAVIMENTO (seconda prova vera, 13/12: il marmo lucido dava un piano-RIFLESSO a −1,56 m).
+   * Un candidato vale solo se sta fra 0,3 e 2,0 m sotto al TELEFONO e sotto al cartello.
+   *  - con 'local-floor': il pavimento è y = 0; un hit-test in giù o un piano orizzontale lo può
+   *    affinare solo se sta entro ±0,2 m da 0;
+   *  - senza: l'hit-test in giù dal cartello; se no il piano orizzontale PIÙ VICINO sotto al cartello
+   *    (mai uno più basso: i riflessi stanno sotto).
+   * Mai una stima: senza pavimento { y: null } («Inquadra il pavimento»). `scartati` dice perché.
    */
   function scegliPavimento(o) {
-    const yc = o.yCartello;
-    const valido = (y) => y != null && isFinite(y) && y <= yc - 0.3 && y >= yc - 3;
-    if (valido(o.hitGiu)) return { y: o.hitGiu, fonte: "hit-test in giù" };
-    const piani = (o.pianiOrizzontali || []).filter(valido);
-    if (piani.length) return { y: Math.min(...piani), fonte: "piano orizzontale" };
-    if (o.localFloor && valido(0)) return { y: 0, fonte: "local-floor" };
-    return { y: null, fonte: "nessuno" };
+    const yc = o.yCartello, yt = o.yTelefono == null ? yc : o.yTelefono;
+    const scartati = [];
+    const vaglia = (y, fonte) => {
+      if (y == null || !isFinite(y)) return false;
+      const sotto = yt - y;
+      let perche = null;
+      if (sotto < 0.3) perche = `solo ${sotto.toFixed(2)} m sotto al telefono`;
+      else if (sotto > 2.0) perche = `${sotto.toFixed(2)} m sotto al telefono (troppo: riflesso?)`;
+      else if (y > yc - 0.3) perche = "non sta sotto al cartello";
+      else if (o.localFloor && Math.abs(y) > 0.2) perche = `lontano ${Math.abs(y).toFixed(2)} m dallo 0 di local-floor`;
+      if (perche) { scartati.push({ y, fonte, perche }); return false; }
+      return true;
+    };
+    const hitOk = vaglia(o.hitGiu, "hit-test in giù");
+    const piani = (o.pianiOrizzontali || []).filter((y) => vaglia(y, "piano orizzontale"));
+    if (hitOk) return { y: o.hitGiu, fonte: "hit-test in giù", scartati };
+    if (piani.length) return { y: Math.max(...piani), fonte: "piano orizzontale", scartati };
+    if (o.localFloor) return { y: 0, fonte: "local-floor", scartati };
+    return { y: null, fonte: "nessuno", scartati };
   }
 
   /**
@@ -614,6 +687,6 @@
     latoApparentePx, focalePx, stimaErrore, confrontaProfondita, coloreSerie, latiQr62, erroreCedimento, viciniMancanti,
     omografiaQuadrato, versioneDaImmagine, controllaVersione, viciniDaControllare, testoSerie,
     tipoVerde, erroreLato, versioneDaJsqr, ritaglioQr,
-    ndcDaPixel, specchiaY, puntoDaAngoli, decidiVersoDalMoto,
+    ndcDaPixel, specchiaY, puntoDaAngoli, decidiVersoDalMoto, orientaCartello,
   };
 });

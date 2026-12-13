@@ -219,6 +219,45 @@ function controlli(G, D) {
     ok(pav.y === 0 && recM.angoli.every((a) => a[1] === 0) && Math.abs(recM.origine[2] - centro[2]) < 0.05, "la piazzola sta a y = pavimento, col piede sotto al cartello");
   }
 
+  // 13. (seconda prova vera) pavimento col RIFLESSO del marmo e local-floor
+  {
+    const r1 = G.scegliPavimento({ yTelefono: 1.23, yCartello: 1.35, pianiOrizzontali: [-1.56], localFloor: true });
+    ok(r1.y === 0 && r1.fonte === "local-floor" && r1.scartati.some((x) => x.y === -1.56), "piano-riflesso a −1,56 scartato, con local-floor il pavimento è y = 0");
+    const r2 = G.scegliPavimento({ yTelefono: 1.23, yCartello: 1.35, pianiOrizzontali: [-1.56, 0.03], localFloor: true });
+    ok(r2.y === 0.03 && r2.fonte === "piano orizzontale", "un piano vicino allo 0 affina il pavimento");
+    const r3 = G.scegliPavimento({ yTelefono: 1.23, yCartello: 1.35, pianiOrizzontali: [-1.56, -0.02] });
+    ok(r3.y === -0.02, "senza local-floor: il piano più VICINO sotto al cartello, mai il riflesso più basso");
+    const r4 = G.scegliPavimento({ yTelefono: 1.23, yCartello: 1.35, pianiOrizzontali: [-1.56] });
+    ok(r4.y === null && r4.scartati.length === 1, "solo il riflesso: nessun pavimento (e si dice perché)");
+    // il pallino fuori dallo schermo o sotto la barra va sul bordo SOTTO la barra
+    const sopra = G.aBordo({ x: 200, y: 40, dentro: true, davanti: true, nx: 0, ny: 0.95 }, 400, 800, 20, 110, 700);
+    ok(sopra.aBordo && sopra.y >= 130, "un pallino sotto la barra in alto scende sotto la barra");
+    const fuori = G.aBordo({ x: 200, y: -300, dentro: false, davanti: true, nx: 0, ny: 1.8 }, 400, 800, 20, 110, 700);
+    ok(fuori.y >= 130 && fuori.y <= 680, "un pallino fuori schermo in alto va sul bordo sotto la barra");
+  }
+  // 14. ORIENTAMENTO DEL CARTELLO DAI 4 ANGOLI (muro bianco: ARCore non lo trova)
+  {
+    const w = 863, h = 1920, Pc = prospettiva((65 * Math.PI) / 180, w / h, 0.1, 100);
+    const posa = G.matriceDaPosa([0.2, 1.23, 0], [Math.sin(0.06), 0, 0, Math.cos(0.06)]); // un po' in su
+    const casi = [[0, 2, 0], [20, 2, 0], [40, 2, 0], [-30, 2, 0], [20, 4, 0], [0, 3, 25]];
+    for (const [gradi, dist, inclina] of casi) {
+      const centro = [0, 1.35, -dist];
+      const a = (gradi * Math.PI) / 180, t = (inclina * Math.PI) / 180;
+      const nVera = [Math.sin(a) * Math.cos(t), Math.sin(t), Math.cos(a) * Math.cos(t)];
+      const r = G.normalizza(G.vettoriale([0, 1, 0], nVera)), u = G.vettoriale(nVera, r);
+      const rumore = [0.4, -0.3, 0.2, -0.4, 0.3, 0.1, -0.2, 0.35];
+      const angoli = [[-1, 1], [1, 1], [1, -1], [-1, -1]].map(([x, y], i) => {
+        const pr = G.proiettaSuSchermo(G.somma(centro, G.somma(G.scala(r, x * 0.075), G.scala(u, y * 0.075))), G.inverti(posa), Pc, w, h);
+        return { x: pr.x + rumore[2 * i], y: h - (pr.y + rumore[2 * i + 1]) }; // letto capovolto, come readPixels
+      });
+      const pt = G.puntoDaAngoli(angoli, w, h, true, Pc, posa, 0.15);
+      const o = G.orientaCartello({ angoli, w, h, capovolta: true, proiezione: Pc, posa, latoM: 0.15, centro: pt.pos });
+      const errGradi = (Math.acos(Math.min(1, G.punto(o.n, nVera))) * 180) / Math.PI;
+      if (inclina) ok(o.storto, `cartello inclinato ${inclina}°: «storto», niente piazzola`);
+      else ok(errGradi < 3 && !o.storto && (!o.ambiguo || dist > 3), `cartello girato ${gradi}° a ${dist} m: normale entro 3° (${errGradi.toFixed(1)}°)${o.ambiguo ? ", ambiguo" : ""}`);
+    }
+  }
+
   // 11. i dati finti
   ok(D.CODICI.length === 68, "68 codici finti come le etichette del banco");
   ok(D.leggiQr("https://filo.gravaix.com/#/s/i/00_0000%2FFINTO0001_A%2310?g=1").codice === "FINTO0001", "il codice dentro l'indirizzo");
@@ -277,6 +316,9 @@ const GUASTI = {
   "doppioni non tolti": { togliDoppioni: (l) => l },
   "lato del QR di sbieco preso dal lato corto": { latoApparentePx: (a) => Math.min(...[0, 1, 2, 3].map((i) => Math.hypot(a[(i + 1) % 4].x - a[i].x, a[(i + 1) % 4].y - a[i].y))) },
   "pavimento sempre stimato": { scegliPavimento: (o) => ({ y: o.yCartello - 1.4, fonte: "stima" }) },
+  "piano-riflesso preso per pavimento (seconda prova)": { scegliPavimento: (o) => (o.pianiOrizzontali && o.pianiOrizzontali.length ? { y: Math.min(...o.pianiOrizzontali), fonte: "piano orizzontale", scartati: [] } : G0.scegliPavimento(o)) },
+  "pallino sopra la barra (seconda prova)": { aBordo: (pr, W, H, m) => G0.aBordo(pr, W, H, m) },
+  "orientamento dal solo «di fronte» (seconda prova)": { orientaCartello: (o) => { const c = G0.trasformaPunto(o.posa, [0, 0, 0]); return { n: G0.normalizza([c[0] - o.centro[0], 0, c[2] - o.centro[2]]), psi: 0, phi: 0, storto: false, ambiguo: false }; } },
   "y non capovolta (13/12)": { puntoDaAngoli: (a, w, h, cap, P, posa, l) => G0.puntoDaAngoli(a, w, h, false, P, posa, l) },
   "piazzola all'altezza del telefono (13/12)": { creaRecinto: (c, n, y, L, P) => G0.creaRecinto(c, n, 1.45, L, P) },
   "verso deciso a caso (13/12)": { decidiVersoDalMoto: () => ({ capovolta: false, moto: 1, errori: null }) },
