@@ -42,6 +42,9 @@ h1 { font: 800 26px/1.15 var(--mono); margin: 6px 0 4px; letter-spacing: -0.02em
 h1 small { display: block; font: 700 14px/1.3 system-ui, sans-serif; color: var(--giallo); letter-spacing: .06em; text-transform: uppercase; margin-top: 6px; }
 h2 { font-size: 19px; margin: 22px 0 8px; }
 p { margin: 6px 0; } .nota { color: var(--tenue); font-size: 15px; }
+#scatola { background: #3a1412; border: 2px solid var(--rosso); border-radius: 14px; padding: 10px 12px; margin: 8px 0 12px; }
+#scatola pre { white-space: pre-wrap; font: 600 12px/1.4 var(--mono); margin: 6px 0; }
+#scatola .due { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 #supporto { list-style: none; padding: 0; margin: 10px 0; }
 #supporto li { padding: 8px 10px; border-radius: 10px; margin: 4px 0; background: var(--pannello); font-size: 16px; }
 #supporto li.si::before { content: "✓ "; color: var(--verde); font-weight: 900; }
@@ -142,10 +145,16 @@ body.in-2d #video { display: block; }
 </head>
 <body>
 <div id="inizio">
+  <div id="scatola" hidden>
+    <b>⚠ L'ultima volta la pagina non si è chiusa pulita</b>
+    <pre id="scatolaTesto"></pre>
+    <div class="due"><button id="scatolaCopia" class="si">📋 Copia</button><button id="scatolaChiudi">Chiudi</button></div>
+  </div>
   <h1>👁 Visione AR<small>prova con dati FINTI · niente di iBOM</small></h1>
   <p>Inquadra un QR: compare il <b>pallino</b> col numero del segnaposto e <b>resta lì</b>, anche quando giri dietro al pezzo. Inquadra il <b>cartello</b> di un segnaposto: per terra si apre la <b>piazzola</b> gialla.</p>
   <ul id="supporto"><li>Controllo il telefono…</li></ul>
   <button id="avvia" class="si" disabled>▶ Avvia</button>
+  <p class="nota">Se la pagina si chiude da sola: riapri il link, in alto compare «L'ultima volta si è fermata a…»: tocca 📋 Copia e mandalo.</p>
   <p class="nota">La realtà aumentata parte solo da un tocco. Se il telefono non la fa, si apre il modo 2D (pallini sopra il video, senza aggancio).</p>
 
   <h2>Due modi</h2>
@@ -222,6 +231,7 @@ body.in-2d #video { display: block; }
       <button id="tastoDiagnosi">🔧 Diagnosi</button>
       <button id="tastoTorcia">🔦 Torcia</button>
       <button id="tastoZoom" hidden>🔍 1×</button>
+      <button id="tasto4k" hidden title="Più nitido da lontano, più memoria">📷 4K</button>
       <button id="tastoPiazzola">⚙ <span class="misuraPiazzola">4×4 m</span></button>
       <button id="tastoAzzera">Azzera</button>
       <button id="tastoEsci">Esci</button>
