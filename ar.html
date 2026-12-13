@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d10">
+<link rel="icon" href="data:,">
+<title>Visione AR (prova)</title>
+<!--
+  Visione AR — prototipo con DATI FINTI (13/12/2026). Non tocca iBOM, non manda niente in rete.
+  Pallini: stesso stile della sfera di iBOM (BingoOverlay.tsx), più piccoli.
+  Unica rete: il carattere JetBrains Mono (Google Fonts) e, solo se il telefono non ha il lettore
+  di QR, la riserva zxing da cdn.jsdelivr.net — tutte e due PRIMA di «Avvia».
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@700;800&display=swap" rel="stylesheet">
+<style>
+:root {
+  --sfondo: #0b0d10; --pannello: #151a21; --riga: #232b36; --testo: #f2f5f8; --tenue: #9aa7b5;
+  --verde: #20c060; --rosso: #ff3b30; --giallo: #ffc400; --blu: #0066ff;
+  --tasto: max(12mm, 56px);
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; background: var(--sfondo); color: var(--testo);
+  font: 18px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+body.in-ar, body.in-2d { overflow: hidden; background: transparent; }
+body.in-2d { background: #000; }
+button, input { font: inherit; color: inherit; }
+button { min-height: var(--tasto); padding: 6px 12px; border-radius: 12px; border: 2px solid #3a4655;
+  background: #1e2631; font-weight: 700; touch-action: manipulation; }
+button.si { background: var(--blu); border-color: #80AAFF; color: #fff; }
+button.scelto { background: var(--blu); border-color: #80AAFF; color: #fff; }
+button:disabled { opacity: .4; }
+input[type=number] { min-height: 48px; width: 6.5em; border-radius: 10px; border: 2px solid #3a4655; background: #0f141a; padding: 4px 8px; font-size: 20px; }
+[hidden] { display: none !important; }
+
+/* ── la pagina d'inizio ── */
+#inizio { max-width: 720px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px 40px; }
+h1 { font: 800 26px/1.15 var(--mono); margin: 6px 0 4px; letter-spacing: -0.02em; }
+h1 small { display: block; font: 700 14px/1.3 system-ui, sans-serif; color: var(--giallo); letter-spacing: .06em; text-transform: uppercase; margin-top: 6px; }
+h2 { font-size: 19px; margin: 22px 0 8px; }
+p { margin: 6px 0; } .nota { color: var(--tenue); font-size: 15px; }
+#supporto { list-style: none; padding: 0; margin: 10px 0; }
+#supporto li { padding: 8px 10px; border-radius: 10px; margin: 4px 0; background: var(--pannello); font-size: 16px; }
+#supporto li.si::before { content: "✓ "; color: var(--verde); font-weight: 900; }
+#supporto li.no { background: #3a1412; } #supporto li.no::before { content: "! "; color: var(--rosso); font-weight: 900; }
+#avvia { width: 100%; font-size: 26px; min-height: 76px; margin: 10px 0; }
+.campi { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; align-items: center; background: var(--pannello); padding: 12px; border-radius: 14px; }
+.campi label { font-size: 16px; }
+.stimaErrore, .sogliaInfo { font-size: 14px; color: var(--tenue); grid-column: 1 / -1; }
+.allarme { color: var(--rosso) !important; font-weight: 800; }
+.legenda { display: grid; grid-template-columns: auto 1fr; gap: 10px 12px; align-items: center; }
+.legenda .pallino { position: relative; transform: none !important; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--riga); }
+td:first-child { font-family: var(--mono); }
+a { color: #80AAFF; }
+details summary { cursor: pointer; font-weight: 700; min-height: 44px; display: flex; align-items: center; }
+
+/* ── la scena (radice del dom-overlay in AR, video in 2D) ── */
+#scena { position: fixed; inset: 0; overflow: hidden; }
+#video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; }
+body.in-2d #video { display: block; }
+#strato { position: absolute; inset: 0; pointer-events: none; }
+#testa { position: absolute; left: 0; right: 0; top: 0; padding: max(6px, env(safe-area-inset-top)) 8px 6px; background: rgba(0,0,0,.62); }
+#conti { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; text-align: center; }
+#conti b { display: block; font: 800 22px/1.1 var(--mono); }
+#conti span { font-size: 11px; color: var(--tenue); white-space: nowrap; }
+#conti .v b { color: var(--verde); } #conti .r b { color: var(--rosso); } #conti .g b { color: var(--giallo); }
+#diag { font-size: 12px; color: var(--tenue); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#fisso { margin-top: 6px; background: var(--giallo); color: #000; font-weight: 800; padding: 8px 10px; border-radius: 10px; font-size: 16px; }
+#avviso { position: absolute; left: 12px; right: 12px; top: 40%; text-align: center; background: rgba(10,14,20,.88); border: 2px solid #80AAFF;
+  border-radius: 14px; padding: 10px 12px; font-weight: 700; pointer-events: none; }
+#avviso[data-tipo=giallo] { border-color: var(--giallo); }
+#barra { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 6px max(6px, env(safe-area-inset-bottom)); background: rgba(0,0,0,.7);
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+#barra .fila { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; grid-column: 1 / -1; }
+#barra button { font-size: 16px; padding: 4px 6px; }
+@media (orientation: landscape) and (max-height: 500px) {
+  #barra { grid-template-columns: repeat(6, 1fr); } #barra .fila { display: contents; }
+  #fisso { font-size: 13px; padding: 4px 8px; }
+}
+#pannello { position: absolute; left: 8px; right: 8px; bottom: calc(2 * var(--tasto) + 30px); background: var(--pannello); border: 2px solid #80AAFF;
+  border-radius: 14px; padding: 12px; max-height: 55vh; overflow-y: auto; }
+
+#domanda { position: absolute; left: 12px; right: 12px; top: 22%; background: #151a21; border: 3px solid var(--giallo); border-radius: 18px; padding: 14px;
+  font-size: 22px; font-weight: 700; text-align: center; box-shadow: 0 10px 40px rgba(0,0,0,.7); }
+#domanda .nota { font-size: 14px; font-weight: 500; }
+#domanda .tre { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
+#domanda .tre button { font-size: 24px; min-height: 72px; }
+
+/* ── IL PALLINO: la sfera di iBOM (BingoOverlay.tsx), in piccolo (44 px invece di 264) ── */
+.pallino { position: absolute; left: 0; top: 0; width: 44px; height: 44px; margin: -22px 0 0 -22px; will-change: transform;
+  --c1: #4D8AFF; --c2: #0066FF; --c3: #003C99; --bordo: #80AAFF; --alone: 0, 102, 255; --ombra: 0, 36, 96; --cifra: #fff; }
+.pallino .alone { position: absolute; inset: -12px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(var(--alone), .45) 0%, rgba(var(--alone), 0) 70%); animation: pulsa 1.4s ease-in-out infinite; }
+.pallino .sfera { position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--bordo);
+  background: radial-gradient(circle at 35% 30%, var(--c1) 0%, var(--c2) 45%, var(--c3) 100%);
+  box-shadow: 0 4px 12px rgba(var(--alone), .6), inset 0 -3px 6px rgba(var(--ombra), .6), inset 0 2px 4px rgba(255,255,255,.25); }
+.pallino .riflesso { position: absolute; top: 3px; left: 7px; width: 15px; height: 8px; border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(255,255,255,.55) 0%, rgba(255,255,255,0) 75%); filter: blur(1px); }
+.pallino .numero { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font: 900 21px/1 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.04em; color: var(--cifra);
+  text-shadow: 0 1px 3px rgba(0,30,80,.65), 0 1px 1px rgba(0,0,0,.3); user-select: none; }
+.pallino .numero[data-lung="3"] { font-size: 17px; } .pallino .numero[data-lung="4"] { font-size: 13px; }
+.pallino .segno { position: absolute; right: -7px; top: -7px; width: 20px; height: 20px; border-radius: 50%; display: none;
+  align-items: center; justify-content: center; font: 900 14px/1 system-ui, sans-serif; background: #fff; color: var(--c3); border: 2px solid var(--c2); }
+.pallino .segno:not(:empty) { display: flex; }
+.pallino .scheda { display: none; position: absolute; left: 52px; top: -4px; min-width: 128px; max-width: 168px; background: rgba(10,14,20,.86);
+  border-left: 4px solid var(--c2); border-radius: 8px; padding: 4px 8px; font-size: 13px; line-height: 1.25; white-space: normal; }
+.pallino.dettagli .scheda { display: block; }
+.pallino .scheda b { display: block; font: 800 14px/1.2 var(--mono); }
+.pallino .scheda span { display: block; } .pallino .scheda i { display: block; color: var(--tenue); font-style: normal; font-size: 12px; }
+.pallino.a-bordo { opacity: .8; } .pallino.a-bordo .sfera { border-style: dashed; }
+.pallino.lampo .sfera { box-shadow: 0 0 0 6px rgba(255,255,255,.8), 0 4px 12px rgba(var(--alone), .6); }
+.pallino[data-stato=verde] { --c1: #6EE7A0; --c2: #16A34A; --c3: #0B5D2A; --bordo: #86EFAC; --alone: 22, 163, 74; --ombra: 6, 60, 26; }
+.pallino[data-stato=rosso] { --c1: #FF7A7A; --c2: #DC2626; --c3: #7F1D1D; --bordo: #FCA5A5; --alone: 220, 38, 38; --ombra: 80, 10, 10; }
+.pallino[data-stato=giallo] { --c1: #FFE680; --c2: #EAB308; --c3: #8A5A00; --bordo: #FDE68A; --alone: 234, 179, 8; --ombra: 90, 60, 0; --cifra: #111; }
+.pallino[data-stato=giallo] .numero { text-shadow: none; }
+.pallino[data-stato=grigio] { --c1: #B8C0CC; --c2: #6B7280; --c3: #374151; --bordo: #D1D5DB; --alone: 107, 114, 128; --ombra: 30, 30, 40; }
+.pallino[data-stato=grigio] .alone { animation: none; }
+/* il cartello: quadrato giallo col numero (si distingue dai pezzi) */
+.pallino[data-stato=cartello] .sfera { border-radius: 10px; --c1: #FFE680; --c2: #FFC400; --c3: #B07D00; border-color: #000; }
+.pallino[data-stato=cartello] { --alone: 255, 196, 0; --cifra: #000; }
+.pallino[data-stato=cartello] .numero { text-shadow: none; } .pallino[data-stato=cartello] .riflesso { display: none; }
+@keyframes pulsa { 0%, 100% { transform: scale(1); opacity: .7; } 50% { transform: scale(1.15); opacity: 1; } }
+
+/* la targa della piazzola (al centro, sul pavimento) */
+.targa { position: absolute; left: 0; top: 0; transform-origin: 0 0; margin: -38px 0 0 -48px; width: 96px; text-align: center;
+  background: #FFC400; color: #000; border: 3px solid #000; border-radius: 14px; padding: 2px 0 4px; box-shadow: 0 0 0 4px rgba(255,196,0,.4), 0 6px 18px rgba(0,0,0,.5); }
+.targa small { display: block; font: 800 11px/1.2 system-ui, sans-serif; letter-spacing: .14em; }
+.targa b { display: block; font: 900 40px/1 var(--mono); letter-spacing: -0.04em; }
+</style>
+</head>
+<body>
+<div id="inizio">
+  <h1>👁 Visione AR<small>prova con dati FINTI · niente di iBOM</small></h1>
+  <p>Inquadra un QR: compare il <b>pallino</b> col numero del segnaposto e <b>resta lì</b>, anche quando giri dietro al pezzo. Inquadra il <b>cartello</b> di un segnaposto: per terra si apre la <b>piazzola</b> gialla.</p>
+  <ul id="supporto"><li>Controllo il telefono…</li></ul>
+  <button id="avvia" class="si" disabled>▶ Avvia</button>
+  <p class="nota">La realtà aumentata parte solo da un tocco. Se il telefono non la fa, si apre il modo 2D (pallini sopra il video, senza aggancio).</p>
+
+  <h2>Cosa vuol dire il colore</h2>
+  <div class="legenda" id="legenda"></div>
+
+  <h2>Piazzola</h2>
+  <div class="campi">
+    <label>Larghezza (m)</label><input type="number" step="0.5" min="0.5" data-imp="L">
+    <label>Profondità davanti al cartello (m)</label><input type="number" step="0.5" min="0.5" data-imp="P">
+    <label>Fascia di confine (cm): lì il pallino è giallo</label><input type="number" step="1" min="1" data-imp="fascia">
+    <div class="stimaErrore"></div>
+  </div>
+  <details>
+    <summary>Altre soglie (per chi prova)</summary>
+    <div class="campi">
+      <label>Errore d'orientamento del cartello (gradi)</label><input type="number" step="0.5" min="0" data-imp="gradi">
+      <label>Profondità: QR e hit-test devono essere d'accordo entro (cm)</label><input type="number" step="1" min="1" data-imp="sogliaProf">
+      <label>Due letture dello stesso QR sono un pallino solo entro (cm)</label><input type="number" step="5" min="5" data-imp="sogliaUnione">
+      <label>Lato del QR se sconosciuto (mm)</label><input type="number" step="0.5" min="5" data-imp="latoIgnoto">
+      <div class="sogliaInfo"></div>
+    </div>
+  </details>
+
+  <h2>Da stampare</h2>
+  <p><a href="cartelli-segnaposto-finti.pdf">cartelli-segnaposto-finti.pdf</a>: i cartelli del <b>53</b> e del <b>54</b> (A4, QR di 15 cm) e una pagina con <b>8 QR di pezzi finti</b> (4 vanno al 53, 4 al 54). Valgono anche le etichette finte del banco.</p>
+  <details>
+    <summary>Tabella dei pezzi finti → segnaposto (68)</summary>
+    <table id="tabella"></table>
+  </details>
+  <p class="nota"><a href="index.html">← torna al banco della visione</a></p>
+</div>
+
+<div id="scena" hidden>
+  <video id="video" playsinline muted autoplay></video>
+  <div id="strato"></div>
+  <div id="testa">
+    <div id="conti">
+      <div><b id="cPezzi">0</b><span>pezzi</span></div>
+      <div class="v"><b id="cVerdi">0</b><span>✓ al posto</span></div>
+      <div class="r"><b id="cRossi">0</b><span>! fuori</span></div>
+      <div class="g"><b id="cGialli">0</b><span>? da confermare</span></div>
+      <div><b id="cPiazzole" style="font-size:16px">nessuna</b><span>piazzole</span></div>
+    </div>
+    <div id="diag">–</div>
+    <div id="fisso" hidden></div>
+  </div>
+  <div id="avviso" hidden></div>
+  <div id="domanda" hidden>
+    <p>Piazzola <b id="domandaNumero">–</b>: ci sono <b>altri segnaposti entro 4 metri</b>?</p>
+    <p class="nota">La lettura in AR arriva solo da vicino: un giro senza altri cartelli letti non prova che non ci sono. Solo «NO» accende i verdi.</p>
+    <div class="tre"><button data-risposta="si">SÌ</button><button data-risposta="no" class="si">NO</button><button data-risposta="nonso">NON SO</button></div>
+  </div>
+  <div id="pannello" hidden>
+    <div class="campi">
+      <label>Larghezza piazzola (m)</label><input type="number" step="0.5" min="0.5" data-imp="L">
+      <label>Profondità (m)</label><input type="number" step="0.5" min="0.5" data-imp="P">
+      <label>Fascia di confine (cm)</label><input type="number" step="1" min="1" data-imp="fascia">
+      <div class="stimaErrore"></div>
+    </div>
+    <p class="nota">Se i pallini compaiono a specchio rispetto ai QR: <button id="tastoInverti">Inverti l'immagine</button></p>
+  </div>
+  <div id="barra">
+    <button data-modo="solo">Solo segnaposto</button>
+    <button data-modo="dettagli">Dettagli completi</button>
+    <div class="fila">
+      <button id="tastoTorcia">🔦 Torcia</button>
+      <button id="tastoPiazzola">⚙ <span class="misuraPiazzola">4×4 m</span></button>
+      <button id="tastoAzzera">Azzera</button>
+      <button id="tastoEsci">Esci</button>
+    </div>
+  </div>
+</div>
+
+<script src="ar/geometria.js"></script>
+<script src="ar/dati.js"></script>
+<script src="ar/app.js"></script>
+<script>
+// la legenda dei colori, con gli stessi pallini
+(function () {
+  const casi = [
+    ["cobalto", "", "da verificare: il recinto del suo segnaposto non è ancora stato inquadrato"],
+    ["verde", "✓", "dentro il recinto del SUO segnaposto (e i cartelli vicini sono stati letti)"],
+    ["rosso", "!", "fuori dal suo recinto, o dentro il recinto di un altro segnaposto"],
+    ["giallo", "?", "da confermare: sul confine, piazzole sovrapposte, profondità incerta, vicini non letti"],
+    ["grigio", "", "tracciamento perso (o pezzo non in tabella)"],
+    ["cartello", "", "il cartello di un segnaposto"],
+  ];
+  const l = document.getElementById("legenda");
+  for (const [stato, segno, testo] of casi) {
+    const d = document.createElement("div");
+    d.className = "pallino"; d.dataset.stato = stato;
+    d.innerHTML = '<div class="alone"></div><div class="sfera"></div><div class="riflesso"></div><div class="numero" data-lung="2">53</div><div class="segno">' + segno + '</div>';
+    d.style.margin = "8px";
+    const t = document.createElement("div"); t.textContent = testo;
+    l.append(d, t);
+  }
+})();
+</script>
+</body>
+</html>
