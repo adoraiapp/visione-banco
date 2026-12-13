@@ -111,7 +111,7 @@
   }
   function fisso(testo) { // scritta che resta finché la causa resta
     const f = $("fisso");
-    if (!testo) { f.hidden = true; return; }
+    if (!testo) { f.hidden = true; f.textContent = ""; return; }
     f.textContent = testo; f.hidden = false;
   }
 
@@ -206,6 +206,7 @@
     }
     for (const k of Object.keys(risposte)) delete risposte[k];
     distanzeCartello.length = 0; domandaAperta = null; $("domanda").hidden = true;
+    osservazioni.clear();
     for (const a of attese.splice(0)) if (a.sorgente) try { a.sorgente.cancel(); } catch (e) { /* già andata */ }
     avviso("Azzerato: nessun pallino, nessuna piazzola.");
   }
@@ -213,7 +214,12 @@
   // ═════════════════════════ MODO AR ═════════════════════════
   let sessione = null, gl = null, binding = null, spazio = null, spazioTipo = "", strato3d = null;
   let progLinee = null, progCamera = null, fbo = null, fboTex = null, fboW = 0, fboH = 0, bufQuad = null, bufLinee = null;
-  let verso = null, versoProva = "A", inLettura = false, ultimaLettura = 0;
+  // Il verso dell'immagine letta: `versoLettura` è come la copiamo (A o B, si alternano finché il lettore
+  // non trova niente); `capovolta` (rispetto ad A) si DECIDE dal movimento (G.decidiVersoDalMoto), mai a caso.
+  let versoLettura = "A", lettoAlmenoUno = false, capovolta = null, inLettura = false, ultimaLettura = 0;
+  const osservazioni = new Map(); // testo → ultime letture (per decidere il verso)
+  let ultimeLetture = { t: 0, letture: [], w: 1, h: 1 }; // per la DIAGNOSI
+  let diagnosi = false;
   let funzioni = { hit: false, ancore: false, piani: false };
 
   function compila(vs, fs) {
@@ -270,7 +276,7 @@
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.uniform1i(gl.getUniformLocation(progCamera, "t"), 0);
-    const v = verso || versoProva;
+    const v = versoLettura;
     gl.uniform1f(gl.getUniformLocation(progCamera, "giu"), v === "A" ? 1 : 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, bufQuad);
     const a = gl.getAttribLocation(progCamera, "q");
@@ -280,8 +286,9 @@
     gl.disableVertexAttribArray(a);
     const px = new Uint8ClampedArray(w * h * 4);
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
-    // readPixels parte dal BASSO del framebuffer: lo shader ha già messo in basso la riga 0
-    // dell'immagine giusta, quindi qui la riga 0 di ImageData è l'ALTO dell'immagine.
+    // readPixels parte dal BASSO del framebuffer. In A lo shader mette in basso la t = 1 della texture,
+    // in B la t = 0. Quale delle due sia l'ALTO dell'immagine NON lo dice la documentazione
+    // (prova del 13/12: era capovolta): lo decide il movimento, vedi analizza().
     return { img: new ImageData(px, w, h), w, h, verso: v };
   }
 
@@ -354,35 +361,48 @@
     for (let y = 0; y < r.h; y++) pezzo.set(img.data.subarray(((r.y + y) * img.width + r.x) * 4, ((r.y + y) * img.width + r.x + r.w) * 4), y * r.w * 4);
     try { return window.jsQR(pezzo, r.w, r.h, { inversionAttempts: "dontInvert" }); } catch (e) { return null; }
   }
+  const latoDi = (info) => (info.tipo === "segnaposto" ? D.LATO_CARTELLO_MM / 1000 : ((info.pezzo && info.pezzo.latoMm) || S.latoIgnoto) / 1000);
   async function analizza(lettura, foto) {
     let ris = [];
     try { ris = await lettore.detect(lettura.img); } catch (e) { ris = []; }
     contaGiro();
-    let letture = G.togliDoppioni(ris.map((r) => ({ testo: r.rawValue, angoli: r.cornerPoints })));
-    if (!verso) {
-      const v = G.decidiVerso(null, lettura.verso === "A" ? letture : [], lettura.verso === "B" ? letture : []);
-      if (v) { verso = v; avviso(`Verso dell'immagine fissato: ${v}`); }
-      else { versoProva = versoProva === "A" ? "B" : "A"; letture = []; }
-      if (lettura.verso !== verso) letture = [];
+    if (!ris.length && !lettoAlmenoUno) { versoLettura = versoLettura === "A" ? "B" : "A"; return; } // il lettore può non leggere un QR a specchio
+    if (ris.length) lettoAlmenoUno = true;
+    // tutti gli angoli riportati nell'immagine "A"
+    const letture = G.togliDoppioni(ris.map((r) => ({
+      testo: r.rawValue,
+      angoli: lettura.verso === "B" ? G.specchiaY(r.cornerPoints, lettura.h) : r.cornerPoints.map((c) => ({ x: c.x, y: c.y })),
+    }))).filter((l) => D.leggiQr(l.testo).tipo !== "ignora");
+    ultimeLetture = { t: performance.now(), letture, w: lettura.w, h: lettura.h };
+    if (capovolta === null) {
+      for (const l of letture) {
+        const lista = osservazioni.get(l.testo) || [];
+        lista.push({ angoli: l.angoli, w: lettura.w, h: lettura.h, proiezione: foto.proiezione, posa: foto.posa });
+        if (lista.length > 6) lista.shift();
+        osservazioni.set(l.testo, lista);
+        const v = G.decidiVersoDalMoto(lista, latoDi(D.leggiQr(l.testo)));
+        statoVerso = v;
+        if (v.capovolta !== null) { capovolta = v.capovolta; avviso(`Verso dell'immagine deciso dal movimento: ${capovolta ? "capovolta" : "dritta"}.`); break; }
+      }
+      if (capovolta === null) return; // nessun pallino finché il verso non è deciso
     }
     for (const l of letture) {
       const info = D.leggiQr(l.testo);
-      if (info.tipo === "ignora") continue;
-      const c = G.centroQr(l.angoli);
-      const raggio = G.raggioDaNdc(G.pixelANdc(c.x, c.y, lettura.w, lettura.h), foto.proiezione, foto.posa);
-      if (!raggio) continue;
-      const avanti = G.normalizza(G.trasformaDirezione(foto.posa, [0, 0, -1]));
-      const latoM = info.tipo === "segnaposto" ? D.LATO_CARTELLO_MM / 1000 : ((info.pezzo && info.pezzo.latoMm) || S.latoIgnoto) / 1000;
-      const dQr = G.distanzaDaLato(G.latoApparentePx(l.angoli), latoM, G.focalePx(foto.proiezione, lettura.h), G.punto(raggio.direzione, avanti));
-      if (!dQr || dQr > 15) continue;
-      const posQr = G.somma(raggio.origine, G.scala(raggio.direzione, dQr));
-      // (N72) la versione vista nell'immagine contro quella attesa (rifatta dal testo / dal generatore)
-      // (X) con jsQR (la libreria di iBOM) sul solo ritaglio del QR, una volta per pallino
-      const vAttesa = info.tipo === "segnaposto" ? D.VERSIONE_CARTELLO : info.pezzo ? info.pezzo.versione : null;
-      const giaBuono = info.tipo === "pezzo" && pezzi.some((p) => p.testo === info.testo && p.versioneNonTorna === null && p.pos && G.lunghezza(G.diff(p.pos, G.somma(raggio.origine, G.scala(raggio.direzione, dQr)))) <= S.sogliaUnione);
-      const ctrlV = giaBuono ? { ok: true, motivo: "" }
-        : window.jsQR ? G.controllaVersione(vAttesa, G.versioneDaJsqr(jsqrSulRitaglio(lettura.img, l.angoli)))
-          : { ok: false, motivo: "jsQR non caricato: versione del QR non verificata" };
+      const latoM = latoDi(info);
+      const pt = G.puntoDaAngoli(l.angoli, lettura.w, lettura.h, capovolta, foto.proiezione, foto.posa, latoM);
+      if (!pt || pt.dQr > 15) continue;
+      const raggio = pt.raggio, dQr = pt.dQr, posQr = pt.pos;
+      // (X) la versione con jsQR sul ritaglio: SOLO per i pezzi (per loro la profondità dipende dal tipo di etichetta).
+      // Il cartello ha il lato noto (150 mm): il suo controllo è il MURO (hit-test d'accordo con la grandezza).
+      let ctrlV = { ok: true, motivo: "" };
+      if (info.tipo === "pezzo") {
+        const vAttesa = info.pezzo ? info.pezzo.versione : null;
+        const giaBuono = pezzi.some((p) => p.testo === info.testo && p.versioneNonTorna === null && p.pos && G.lunghezza(G.diff(p.pos, posQr)) <= S.sogliaUnione);
+        const angoliLetti = lettura.verso === "B" ? G.specchiaY(l.angoli, lettura.h) : l.angoli; // il ritaglio si fa sull'immagine come letta
+        ctrlV = giaBuono ? { ok: true, motivo: "" }
+          : window.jsQR ? G.controllaVersione(vAttesa, G.versioneDaJsqr(jsqrSulRitaglio(lettura.img, angoliLetti)))
+            : { ok: false, motivo: "jsQR non caricato: versione del QR non verificata" };
+      }
       const attesa = { tipo: info.tipo, info, raggio, dQr, posQr, camPos: raggio.origine, fotogrammi: 0, sorgente: null, versione: ctrlV };
       if (funzioni.hit) {
         const o = raggio.origine, d = raggio.direzione;
@@ -396,6 +416,7 @@
       attese.push(attesa);
     }
   }
+  let statoVerso = { capovolta: null, moto: 0, errori: null };
 
   /** Un hit-test in attesa ha risposto (o ha finito il tempo): si decide il pallino o il cartello. */
   async function concludi(a, frame, risultato) {
@@ -442,23 +463,23 @@
     const dir = G.normaleCartello(prof.incerta ? null : normaleHit, a.posQr, a.camPos);
     if (c && c.n && G.lunghezza(G.diff(c.pos, a.posQr)) <= S.sogliaUnione) return; // già fatto
     if (!c) { c = cartelli[numero] = { numero, targa: creaTarga(numero), el: creaPallino(), ultimaDist: a.dQr, maxDist: a.dQr }; }
-    if (!a.versione.ok) {
-      if (c.n) return; // una lettura cattiva non cancella una piazzola buona
-      c.versioneNonTorna = a.versione.motivo;
-      if (!c.pos) await aggancia(c, a.posQr, frame);
-      c.n = null; c.nLocale = null;
-      avviso(`Cartello ${numero}: ${a.versione.motivo}. La piazzola non si disegna.`, "giallo");
-      return;
-    }
-    c.versioneNonTorna = null;
+    // i numeri per la DIAGNOSI
+    c.dQr = a.dQr; c.dHit = dHit;
+    c.gradiMuro = normaleHit ? (Math.asin(Math.min(1, Math.abs(normaleHit[1]) / (G.lunghezza(normaleHit) || 1))) * 180) / Math.PI : null;
     if (c.ancora && c.ancora.delete) try { c.ancora.delete(); } catch (e) { /* già andata */ }
     c.ancora = null;
     c.n = dir.n; c.nLocale = dir.n; c.fonteN = dir.fonte; c.dist = a.dQr;
     await aggancia(c, a.posQr, frame);
     if (!dir.n) {
-      avviso(`Cartello ${numero}: nessun muro dritto dietro (pilastro, palo o cartello storto): la piazzola NON si disegna.`, "giallo");
+      c.motivo = prof.controllo === "assente"
+        ? "il telefono non ha ancora riconosciuto il MURO dietro al cartello: muoviti piano davanti al muro e rileggi il cartello"
+        : prof.incerta
+          ? `grandezza del QR: ${fmt(a.dQr)} m, hit-test sul muro: ${fmt(dHit)} m: non d'accordo`
+          : "nessun muro dritto dietro (pilastro, palo o cartello storto)";
+      avviso(`Cartello ${numero}: ${c.motivo}. La piazzola NON si disegna.`, "giallo");
       return;
     }
+    c.motivo = "";
     avviso(`Piazzola ${numero}: ${fmt(S.L)}×${fmt(S.P)} m davanti al cartello.`);
     // il pavimento: hit-test verso il BASSO dal cartello (resta acceso finché trova)
     if (funzioni.hit && !c.sorgenteGiu) {
@@ -564,7 +585,8 @@
       }
       const pav = G.scegliPavimento({ yCartello: pos[1], hitGiu: c.hitGiu, pianiOrizzontali: piani, localFloor: spazioTipo === "local-floor" });
       c.yPav = pav.y; c.fontePav = pav.fonte;
-      if (c.n) { c.rec = G.creaRecinto(pos, c.n, pav.y, S.L, S.P); recinti[c.numero] = c.rec; } else c.rec = null;
+      // la piazzola: solo col muro E col pavimento trovato davvero (mai in aria)
+      if (c.n && pav.y !== null) { c.rec = G.creaRecinto(pos, c.n, pav.y, S.L, S.P); recinti[c.numero] = c.rec; } else c.rec = null;
     }
     // 4. disegno: piazzole (nascoste se il tracciamento è perso)
     gl.viewport(0, 0, strato3d.framebufferWidth, strato3d.framebufferHeight);
@@ -574,7 +596,14 @@
       disegnaLinee(dati, view);
     }
     for (const p of pezzi) posAttuale(p, frame);
+    if (tracciato) {
+      const senzaPav = Object.values(cartelli).filter((c) => c.n && c.yPav === null).map((c) => c.numero);
+      if (capovolta === null) fisso(lettoAlmenoUno ? "Muovi piano il telefono su e giù tenendo il QR inquadrato: sto capendo il verso dell'immagine." : "Inquadra un QR (un cartello o un pezzo).");
+      else if (senzaPav.length) fisso(`Inquadra il pavimento: la piazzola ${senzaPav.join(", ")} aspetta di sapere dov'è.`);
+      else fisso("");
+    }
     aggiornaDom({ view, recinti });
+    if (diagnosi) disegnaDiagnosi(view);
     aggiornaTesta();
   }
 
@@ -641,6 +670,51 @@
       c.targa.style.display = pr.dentro ? "" : "none";
       c.targa.style.transform = `translate(${pr.x.toFixed(1)}px, ${pr.y.toFixed(1)}px)`;
     }
+  }
+
+  // ───────────────────────── 🔧 DIAGNOSI: cosa vede e cosa calcola ─────────────────────────
+  function disegnaDiagnosi(view) {
+    const W = window.innerWidth, H = window.innerHeight;
+    const css = (ndc) => [((ndc[0] + 1) / 2) * W, ((1 - ndc[1]) / 2) * H];
+    const M = view.transform.inverse.matrix, Pm = view.projectionMatrix;
+    const scr = (p) => { const r = G.proiettaSuSchermo(p, M, Pm, W, H); return r.davanti ? [r.x, r.y] : null; };
+    const svg = [];
+    const ul = ultimeLetture;
+    if (performance.now() - ul.t < 1500) {
+      for (const l of ul.letture) {
+        const ipotesi = capovolta === null ? [[false, "#00E5FF", "se dritta"], [true, "#FF3DF2", "se capovolta"]] : [[capovolta, "#00E5FF", "angoli letti"]];
+        for (const [cap, col, nome] of ipotesi) {
+          const pts = l.angoli.map((a) => css(G.ndcDaPixel(a.x, a.y, ul.w, ul.h, cap)));
+          svg.push(`<polygon points="${pts.map((q) => q.map((v) => v.toFixed(1)).join(",")).join(" ")}" fill="none" stroke="${col}" stroke-width="3"/>`);
+          svg.push(`<circle cx="${pts[0][0].toFixed(1)}" cy="${pts[0][1].toFixed(1)}" r="6" fill="${col}"/>`);
+          svg.push(`<text x="${pts[0][0].toFixed(1)}" y="${(pts[0][1] - 10).toFixed(1)}" fill="${col}" font-size="13" font-weight="700">${nome}</text>`);
+        }
+      }
+    }
+    const righe = [];
+    const cp = view.transform.position;
+    righe.push(`camera ${risoluzione} · lettura ${versoLettura} · immagine: ${capovolta === null ? "DA DECIDERE" : capovolta ? "capovolta" : "dritta"}` +
+      (statoVerso.errori ? ` (moto ${statoVerso.moto.toFixed(2)}, errore dritta ${statoVerso.errori.dritta.toFixed(3)} / capovolta ${statoVerso.errori.capovolta.toFixed(3)})` : ""));
+    righe.push(`spazio ${spazioTipo} · telefono a y = ${fmt(cp.y)} m · hit-test ${funzioni.hit ? "sì" : "no"} · ancore ${funzioni.ancore ? "sì" : "no"} · piani ${funzioni.piani ? "sì" : "no"}`);
+    for (const c of Object.values(cartelli)) {
+      if (!c.pos) continue;
+      const p = scr(c.pos);
+      if (p) svg.push(`<path d="M${p[0] - 14} ${p[1]}h28M${p[0]} ${p[1] - 14}v28" stroke="#fff" stroke-width="3"/><text x="${p[0] + 16}" y="${p[1] - 6}" fill="#fff" font-size="13" font-weight="700">punto 3D ${c.numero}</text>`);
+      if (c.yPav !== null && c.yPav !== undefined) {
+        const piede = [c.pos[0], c.yPav, c.pos[2]];
+        const q = scr(piede);
+        if (p && q) svg.push(`<line x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}" stroke="#FFC400" stroke-width="2" stroke-dasharray="6 5"/><text x="${q[0] + 8}" y="${q[1] + 16}" fill="#FFC400" font-size="13" font-weight="700">pavimento y=${fmt(c.yPav)}</text>`);
+        if (c.n && q) { const r = scr(G.somma(piede, c.n)); if (r) svg.push(`<line x1="${q[0]}" y1="${q[1]}" x2="${r[0]}" y2="${r[1]}" stroke="#FF8A00" stroke-width="4"/><text x="${r[0] + 6}" y="${r[1]}" fill="#FF8A00" font-size="13" font-weight="700">1 m davanti al muro</text>`); }
+      }
+      righe.push(`CARTELLO ${c.numero}: punto (${c.pos.map((v) => fmt(v)).join("; ")}) · profondità da grandezza ${fmt(c.dQr || 0)} m · da hit-test ${c.dHit == null ? "—" : fmt(c.dHit) + " m"}` +
+        ` · muro ${c.gradiMuro == null ? "—" : Math.round(c.gradiMuro) + "° dalla verticale"} (normale: ${c.fonteN || "—"})` +
+        ` · pavimento ${c.yPav == null ? "NON trovato" : "y=" + fmt(c.yPav) + " (" + c.fontePav + ")"}` +
+        (c.yPav != null ? ` · cartello ${fmt(c.pos[1] - c.yPav)} m sopra al pavimento` : "") +
+        ` · piazzola ${c.rec ? "SÌ" : "no" + (c.motivo ? ": " + c.motivo : "")}`);
+    }
+    for (const p of pezzi.slice(-4)) righe.push(`${p.codice}: punto (${(p.pos || []).map((v) => fmt(v)).join("; ")}) · grandezza ${fmt(p.dist || 0)} m · hit-test ${p.controllo || "—"} · ${p.ultimoStato}`);
+    $("diagSvg").innerHTML = svg.join("");
+    $("diagTesto").textContent = righe.join("\n");
   }
 
   // ═════════════════════════ MODO 2D (riserva, senza aggancio) ═════════════════════════
@@ -807,11 +881,17 @@
     $("tastoEsci").addEventListener("click", esci);
     $("tastoPiazzola").addEventListener("click", () => { $("pannello").hidden = !$("pannello").hidden; });
     document.querySelectorAll("[data-risposta]").forEach((b) => b.addEventListener("click", () => rispondi(b.dataset.risposta)));
-    $("tastoInverti").addEventListener("click", () => { verso = verso === "A" ? "B" : "A"; avviso(`Verso dell'immagine: ${verso}`); });
+    $("tastoInverti").addEventListener("click", () => { capovolta = capovolta === null ? true : !capovolta; avviso(`(a mano) immagine ${capovolta ? "capovolta" : "dritta"}`, "giallo"); });
+    $("tastoDiagnosi").addEventListener("click", () => {
+      diagnosi = !diagnosi;
+      $("tastoDiagnosi").classList.toggle("scelto", diagnosi);
+      $("diagSvg").style.display = diagnosi ? "" : "none";
+      $("diagTesto").hidden = !diagnosi;
+    });
     // i tocchi sui tasti non devono diventare "select" della realtà aumentata
     $("scena").addEventListener("beforexrselect", (e) => e.preventDefault());
     if (new URLSearchParams(location.search).get("demo") === "stati") { demoStati(); return; }
     controllaSupporto();
   });
-  window.__visione = { pezzi, cartelli, S, stato: () => ({ modo: modoAttivo, lettore: nomeLettore, pezzi: pezzi.length }) };
+  window.__visione = { pezzi, cartelli, S, verso: () => capovolta, stato: () => ({ modo: modoAttivo, lettore: nomeLettore, pezzi: pezzi.length }) };
 })();

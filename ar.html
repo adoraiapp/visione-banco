@@ -76,10 +76,12 @@ body.in-2d #video { display: block; }
 #avviso[data-tipo=giallo] { border-color: var(--giallo); }
 #barra { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 6px max(6px, env(safe-area-inset-bottom)); background: rgba(0,0,0,.7);
   display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-#barra .fila { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; grid-column: 1 / -1; }
+#barra .fila { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; grid-column: 1 / -1; }
+#diagSvg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+#diagTesto { position: absolute; left: 0; right: 0; bottom: calc(2 * var(--tasto) + 26px); max-height: 30vh; margin: 0; padding: 6px 8px; background: rgba(0,0,0,.62); color: #e8f0ff; font: 600 11px/1.35 var(--mono); white-space: pre-wrap; max-height: 34vh; overflow: auto; border-left: 4px solid #00E5FF; }
 #barra button { font-size: 16px; padding: 4px 6px; }
 @media (orientation: landscape) and (max-height: 500px) {
-  #barra { grid-template-columns: repeat(6, 1fr); } #barra .fila { display: contents; }
+  #barra { grid-template-columns: repeat(7, 1fr); } #barra .fila { display: contents; }
   #fisso { font-size: 13px; padding: 4px 8px; }
 }
 #pannello { position: absolute; left: 8px; right: 8px; bottom: calc(2 * var(--tasto) + 30px); background: var(--pannello); border: 2px solid #80AAFF;
@@ -177,7 +179,7 @@ body.in-2d #video { display: block; }
 
 <div id="scena" hidden>
   <video id="video" playsinline muted autoplay></video>
-  <div id="strato"></div>
+  <div id="strato"><svg id="diagSvg" style="display:none"></svg></div>
   <div id="testa">
     <div id="conti">
       <div><b id="cPezzi">0</b><span>pezzi</span></div>
@@ -189,6 +191,7 @@ body.in-2d #video { display: block; }
     <div id="diag">–</div>
     <div id="fisso" hidden></div>
   </div>
+  <pre id="diagTesto" hidden></pre>
   <div id="avviso" hidden></div>
   <div id="domanda" hidden>
     <p>Piazzola <b id="domandaNumero">–</b>: ci sono <b>altri segnaposti entro 4 metri</b>?</p>
@@ -202,12 +205,13 @@ body.in-2d #video { display: block; }
       <label>Fascia di confine (cm)</label><input type="number" step="1" min="1" data-imp="fascia">
       <div class="stimaErrore"></div>
     </div>
-    <p class="nota">Se i pallini compaiono a specchio rispetto ai QR: <button id="tastoInverti">Inverti l'immagine</button></p>
+    <p class="nota">Il verso dell'immagine si decide da solo muovendo il telefono (vedi 🔧 Diagnosi). Solo per prova: <button id="tastoInverti">Inverti l'immagine a mano</button></p>
   </div>
   <div id="barra">
     <button data-modo="solo">Solo segnaposto</button>
     <button data-modo="dettagli">Dettagli completi</button>
     <div class="fila">
+      <button id="tastoDiagnosi">🔧 Diagnosi</button>
       <button id="tastoTorcia">🔦 Torcia</button>
       <button id="tastoPiazzola">⚙ <span class="misuraPiazzola">4×4 m</span></button>
       <button id="tastoAzzera">Azzera</button>

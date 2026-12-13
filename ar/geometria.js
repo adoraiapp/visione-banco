@@ -191,18 +191,13 @@
   }
 
   /**
-   * Il lato "vero" in pixel del QR visto di sbieco: il più lungo fra i 4 lati e le
-   * diagonali/√2 (inclinando, un lato si accorcia e l'altro no).
+   * Il lato "vero" in pixel del QR visto di sbieco: inclinando, una coppia di lati si accorcia
+   * (lo scorcio) e l'altra no; dentro una coppia il lato vicino è più lungo del lontano.
    */
   function latoApparentePx(angoli) {
-    let m = 0;
-    for (let i = 0; i < 4; i++) {
-      const a = angoli[i], b = angoli[(i + 1) % 4];
-      m = Math.max(m, Math.hypot(b.x - a.x, b.y - a.y));
-    }
-    m = Math.max(m, Math.hypot(angoli[2].x - angoli[0].x, angoli[2].y - angoli[0].y) / Math.SQRT2);
-    m = Math.max(m, Math.hypot(angoli[3].x - angoli[1].x, angoli[3].y - angoli[1].y) / Math.SQRT2);
-    return m;
+    // la media dei due lati OPPOSTI (il vicino e il lontano si compensano), la coppia più lunga
+    const l = (i) => { const a = angoli[i], b = angoli[(i + 1) % 4]; return Math.hypot(b.x - a.x, b.y - a.y); };
+    return Math.max((l(0) + l(2)) / 2, (l(1) + l(3)) / 2);
   }
   /** Lunghezza focale in pixel (asse y) dagli intrinseci: f = P[5]·h/2 (Raw Camera Access, K = S·P). */
   const focalePx = (proiezione, altezzaImmagine) => (proiezione[5] * altezzaImmagine) / 2;
@@ -304,6 +299,69 @@
   /** (N70) Su un pallino di serie: quante parti viste su quante. */
   const testoSerie = (viste, totale) => `${viste} di ${totale == null ? "?" : totale} viste`;
 
+  /**
+   * Pixel del QR → NDC, sapendo se l'immagine letta è CAPOVOLTA in verticale
+   * (readPixels dà le righe dal basso e la texture della fotocamera ha un suo verso).
+   */
+  function ndcDaPixel(px, py, w, h, capovolta) {
+    const n = pixelANdc(px, py, w, h);
+    return capovolta ? [n[0], -n[1]] : n;
+  }
+  /** Gli angoli letti in un'immagine capovolta, riportati nell'immagine dritta. */
+  const specchiaY = (angoli, h) => angoli.map((a) => ({ x: a.x, y: h - a.y }));
+
+  /**
+   * IL PUNTO 3D DI UN QR: raggio dal centro del QR (pixel → NDC → inversa della proiezione →
+   * posa della vista) e distanza dalla grandezza nota del QR (lato in metri).
+   * L'immagine della fotocamera è allineata alla vista (Raw Camera Access §4.1).
+   */
+  function puntoDaAngoli(angoli, w, h, capovolta, proiezione, posa, latoM) {
+    const c = centroQr(angoli);
+    const ndc = ndcDaPixel(c.x, c.y, w, h, capovolta);
+    const raggio = raggioDaNdc(ndc, proiezione, posa);
+    if (!raggio) return null;
+    const avanti = normalizza(trasformaDirezione(posa, [0, 0, -1]));
+    const d = distanzaDaLato(latoApparentePx(angoli), latoM, focalePx(proiezione, h), punto(raggio.direzione, avanti));
+    if (!d) return null;
+    return { raggio, dQr: d, pos: somma(raggio.origine, scala(raggio.direzione, d)), ndc };
+  }
+
+  /**
+   * IL VERSO DELL'IMMAGINE, deciso dal MOVIMENTO (deterministico, nessuna ipotesi sulla texture):
+   * con due letture dello stesso QR da due pose diverse, per ogni ipotesi (dritta / capovolta) si
+   * ricava il punto 3D dalla prima e lo si riproietta nella seconda. L'ipotesi giusta torna; quella
+   * sbagliata sbaglia di circa 2 × lo spostamento verticale (un'immagine a specchio si muove al contrario).
+   * `oss` = [{ angoli, w, h, proiezione, posa }] (angoli nell'immagine come letta). Serve un po' di
+   * movimento in su/giù del telefono (`motoMin` in NDC). Restituisce true (capovolta), false (dritta) o null.
+   */
+  function decidiVersoDalMoto(oss, latoM, motoMin) {
+    const mm = motoMin == null ? 0.08 : motoMin;
+    if (!oss || oss.length < 2) return { capovolta: null, moto: 0, errori: null };
+    const err = { dritta: 0, capovolta: 0 };
+    let moto = 0, n = 0;
+    for (let i = 1; i < oss.length; i++) {
+      const a = oss[i - 1], b = oss[i];
+      for (const cap of [false, true]) {
+        const pa = puntoDaAngoli(a.angoli, a.w, a.h, cap, a.proiezione, a.posa, latoM);
+        if (!pa) return { capovolta: null, moto, errori: null };
+        const pr = proiettaSuSchermo(pa.pos, inverti(b.posa), b.proiezione, 2, 2);
+        const cb = centroQr(b.angoli);
+        const ob = ndcDaPixel(cb.x, cb.y, b.w, b.h, cap);
+        err[cap ? "capovolta" : "dritta"] += Math.hypot(pr.nx - ob[0], pr.ny - ob[1]);
+      }
+      // quanto si è mosso il QR in verticale nell'immagine (non dipende dall'ipotesi)
+      moto += Math.abs(centroQr(b.angoli).y - centroQr(a.angoli).y) / (b.h / 2);
+      n++;
+    }
+    const ed = err.dritta / n, ec = err.capovolta / n;
+    let capovolta = null;
+    if (moto >= mm) {
+      if (ed < 0.5 * ec && ec / Math.max(1, n) > 0) capovolta = false;
+      else if (ec < 0.5 * ed) capovolta = true;
+    }
+    return { capovolta, moto, errori: { dritta: ed, capovolta: ec } };
+  }
+
   // ── il cartello e il recinto ─────────────────────────────────────────────
   /**
    * La direzione "davanti al cartello", ORIZZONTALE e verso chi guarda.
@@ -325,17 +383,19 @@
   }
 
   /**
-   * L'altezza del pavimento. Ordine: (1) hit-test verso il basso dal cartello; (2) il piano
-   * orizzontale più basso sotto al cartello; (3) lo spazio 'local-floor' (y = 0);
-   * (4) stima: 1,4 m sotto al cartello. Si dice sempre la fonte.
+   * L'altezza del PAVIMENTO. Ordine: (1) hit-test verso il basso dal cartello; (2) il piano
+   * ORIZZONTALE più basso sotto al cartello (plane-detection); (3) lo spazio 'local-floor' (y = 0).
+   * MAI una stima: senza pavimento la piazzola non si disegna ({ y: null }, «Inquadra il pavimento»).
+   * Il pavimento deve stare fra 0,3 e 3 m sotto al cartello, se no non vale.
    */
   function scegliPavimento(o) {
     const yc = o.yCartello;
-    if (o.hitGiu != null && o.hitGiu < yc - 0.05) return { y: o.hitGiu, fonte: "hit" };
-    const piani = (o.pianiOrizzontali || []).filter((y) => y < yc - 0.3);
-    if (piani.length) return { y: Math.min(...piani), fonte: "piano" };
-    if (o.localFloor && yc > 0.3) return { y: 0, fonte: "local-floor" };
-    return { y: yc - 1.4, fonte: "stima" };
+    const valido = (y) => y != null && isFinite(y) && y <= yc - 0.3 && y >= yc - 3;
+    if (valido(o.hitGiu)) return { y: o.hitGiu, fonte: "hit-test in giù" };
+    const piani = (o.pianiOrizzontali || []).filter(valido);
+    if (piani.length) return { y: Math.min(...piani), fonte: "piano orizzontale" };
+    if (o.localFloor && valido(0)) return { y: 0, fonte: "local-floor" };
+    return { y: null, fonte: "nessuno" };
   }
 
   /**
@@ -554,5 +614,6 @@
     latoApparentePx, focalePx, stimaErrore, confrontaProfondita, coloreSerie, latiQr62, erroreCedimento, viciniMancanti,
     omografiaQuadrato, versioneDaImmagine, controllaVersione, viciniDaControllare, testoSerie,
     tipoVerde, erroreLato, versioneDaJsqr, ritaglioQr,
+    ndcDaPixel, specchiaY, puntoDaAngoli, decidiVersoDalMoto,
   };
 });

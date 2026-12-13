@@ -62,10 +62,11 @@ function controlli(G, D) {
   ok(G.normaleCartello(quasi, [0, 1.5, 0], [3, 1.6, 0]).n !== null, "muro quasi verticale (6°): piazzola sì");
 
   // 5. pavimento: ordine delle fonti
-  ok(G.scegliPavimento({ yCartello: 1.5, hitGiu: 0.02, pianiOrizzontali: [-0.1], localFloor: true }).fonte === "hit", "l'hit-test in giù vince");
+  ok(G.scegliPavimento({ yCartello: 1.5, hitGiu: 0.02, pianiOrizzontali: [-0.1], localFloor: true }).fonte === "hit-test in giù", "l'hit-test in giù vince");
   ok(G.scegliPavimento({ yCartello: 1.5, pianiOrizzontali: [0.8, -0.05], localFloor: true }).y === -0.05, "il piano più basso sotto al cartello");
   ok(G.scegliPavimento({ yCartello: 1.5, pianiOrizzontali: [1.4], localFloor: true }).fonte === "local-floor", "un piano troppo alto non è il pavimento");
-  ok(G.scegliPavimento({ yCartello: 1.5 }).fonte === "stima", "senza niente: stima dichiarata");
+  ok(G.scegliPavimento({ yCartello: 1.5 }).y === null, "senza pavimento trovato: niente (mai una stima): «Inquadra il pavimento»");
+  ok(G.scegliPavimento({ yCartello: 1.5, hitGiu: 1.45 }).y === null, "un «pavimento» 5 cm sotto al cartello non vale");
 
   // 6. il recinto 4×4: davanti al cartello, centrato di lato
   const rec = G.creaRecinto([2, 1.5, 0], [0, 0, 1], 0, 4, 4);
@@ -184,6 +185,40 @@ function controlli(G, D) {
   ok(vicino(G.distanzaDaLato(100, 0.17, 1000, 1), 1.7), "QR di 17 cm a 100 px con f = 1000 px: 1,7 m");
   ok(G.distanzaDaLato(0, 0.17, 1000, 1) === null, "lato zero: niente stima");
 
+  // 12. (prova vera del 13/12) CAMERA NOTA, QR SUL MURO A 1,3 m: il punto 3D cade SUL QR
+  {
+    const w = 863, h = 1920, fovy = (65 * Math.PI) / 180;
+    const Pc = prospettiva(fovy, w / h, 0.1, 100);
+    const q = (asse, ang) => { const s2 = Math.sin(ang / 2); return [asse[0] * s2, asse[1] * s2, asse[2] * s2, Math.cos(ang / 2)]; };
+    const qm = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+    const posa1 = G.matriceDaPosa([0.3, 1.45, 2.9], qm(q([0, 1, 0], 0.17), q([1, 0, 0], 0.14)));
+    const posa2 = G.matriceDaPosa([0.32, 1.5, 2.9], qm(q([0, 1, 0], 0.17), q([1, 0, 0], 0.2)));
+    const centro = [0, 1.3, 0], L2 = 0.075; // QR di 150 mm sul muro z = 0, faccia verso +z
+    const angoliVeri = (posa) => [[-L2, L2], [L2, L2], [L2, -L2], [-L2, -L2]].map(([dx, dy]) => {
+      const pr = G.proiettaSuSchermo([centro[0] + dx, centro[1] + dy, 0], G.inverti(posa), Pc, w, h);
+      return { x: pr.x, y: pr.y };
+    });
+    // come lo legge il telefono: righe dal BASSO (readPixels) → immagine capovolta
+    const letti1 = G.specchiaY(angoliVeri(posa1), h), letti2 = G.specchiaY(angoliVeri(posa2), h);
+    const p1 = G.puntoDaAngoli(letti1, w, h, true, Pc, posa1, 0.15);
+    ok(p1 && G.lunghezza(G.diff(p1.pos, centro)) < 0.05, `il punto 3D del cartello cade sul QR (entro 5 cm): ${p1 && p1.pos.map((v) => v.toFixed(3))}`);
+    const pSbagliato = G.puntoDaAngoli(letti1, w, h, false, Pc, posa1, 0.15);
+    ok(pSbagliato && G.lunghezza(G.diff(pSbagliato.pos, centro)) > 0.3, "lo stesso punto con la y NON capovolta finisce lontano (è l'errore del 13/12)");
+    const dritti = G.puntoDaAngoli(angoliVeri(posa1), w, h, false, Pc, posa1, 0.15);
+    ok(dritti && G.lunghezza(G.diff(dritti.pos, centro)) < 0.05, "immagine dritta, letta dritta: sul QR");
+    // il verso si decide dal movimento del telefono, senza indovinare
+    const v1 = G.decidiVersoDalMoto([{ angoli: letti1, w, h, proiezione: Pc, posa: posa1 }, { angoli: letti2, w, h, proiezione: Pc, posa: posa2 }], 0.15);
+    ok(v1.capovolta === true, `immagine capovolta riconosciuta dal moto (errori ${JSON.stringify(v1.errori)})`);
+    const v2 = G.decidiVersoDalMoto([{ angoli: angoliVeri(posa1), w, h, proiezione: Pc, posa: posa1 }, { angoli: angoliVeri(posa2), w, h, proiezione: Pc, posa: posa2 }], 0.15);
+    ok(v2.capovolta === false, "immagine dritta riconosciuta dal moto");
+    const v3 = G.decidiVersoDalMoto([{ angoli: letti1, w, h, proiezione: Pc, posa: posa1 }, { angoli: letti1, w, h, proiezione: Pc, posa: posa1 }], 0.15);
+    ok(v3.capovolta === null, "telefono fermo: il verso resta da decidere (nessun pallino)");
+    // la piazzola sta PER TERRA, non all'altezza del telefono né del cartello
+    const pav = G.scegliPavimento({ yCartello: p1.pos[1], localFloor: true });
+    const recM = G.creaRecinto(p1.pos, [0, 0, 1], pav.y, 4, 4);
+    ok(pav.y === 0 && recM.angoli.every((a) => a[1] === 0) && Math.abs(recM.origine[2] - centro[2]) < 0.05, "la piazzola sta a y = pavimento, col piede sotto al cartello");
+  }
+
   // 11. i dati finti
   ok(D.CODICI.length === 68, "68 codici finti come le etichette del banco");
   ok(D.leggiQr("https://filo.gravaix.com/#/s/i/00_0000%2FFINTO0001_A%2310?g=1").codice === "FINTO0001", "il codice dentro l'indirizzo");
@@ -242,6 +277,10 @@ const GUASTI = {
   "doppioni non tolti": { togliDoppioni: (l) => l },
   "lato del QR di sbieco preso dal lato corto": { latoApparentePx: (a) => Math.min(...[0, 1, 2, 3].map((i) => Math.hypot(a[(i + 1) % 4].x - a[i].x, a[(i + 1) % 4].y - a[i].y))) },
   "pavimento sempre stimato": { scegliPavimento: (o) => ({ y: o.yCartello - 1.4, fonte: "stima" }) },
+  "y non capovolta (13/12)": { puntoDaAngoli: (a, w, h, cap, P, posa, l) => G0.puntoDaAngoli(a, w, h, false, P, posa, l) },
+  "piazzola all'altezza del telefono (13/12)": { creaRecinto: (c, n, y, L, P) => G0.creaRecinto(c, n, 1.45, L, P) },
+  "verso deciso a caso (13/12)": { decidiVersoDalMoto: () => ({ capovolta: false, moto: 1, errori: null }) },
+  "verso deciso senza moto (13/12)": { decidiVersoDalMoto: (o, l) => { const r = G0.decidiVersoDalMoto(o, l, 0); return r.capovolta === null ? { ...r, capovolta: false } : r; } },
   "punto dietro disegnato davanti": { aBordo: (pr) => ({ x: pr.x, y: pr.y, aBordo: false }) },
 };
 for (const [nome, rotto] of Object.entries(GUASTI)) {
