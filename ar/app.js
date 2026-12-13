@@ -16,9 +16,11 @@
   const $ = (id) => document.getElementById(id);
 
   // ───────────────────────── impostazioni ─────────────────────────
-  const PREDEFINITE = { modo: "solo", L: 4, P: 4, fascia: 0.3, gradi: 3, sogliaProf: 0.25, sogliaUnione: 0.6, latoIgnoto: 31, strategia: "A" };
+  const PREDEFINITE = { modo: "solo", L: 4, P: 4, fascia: 0.3, gradi: 3, sogliaProf: 0.25, sogliaUnione: 0.6, latoIgnoto: 31, strategia: "E" };
   const S = Object.assign({}, PREDEFINITE);
   try { Object.assign(S, JSON.parse(localStorage.getItem("visione-ar") || "{}")); } catch (e) { /* niente memoria: si usano le predefinite */ }
+  // 13/12: E diventa la predefinita per tutti (una volta sola); G, H, I disattivate → E
+  try { if (!localStorage.getItem("visione-ar-predefinita-E") || ["G", "H", "I"].includes(S.strategia)) { S.strategia = "E"; localStorage.setItem("visione-ar-predefinita-E", "1"); localStorage.setItem("visione-ar", JSON.stringify(S)); } } catch (e) { S.strategia = "E"; }
   const salva = () => { try { localStorage.setItem("visione-ar", JSON.stringify(S)); } catch (e) { /* pazienza */ } };
 
   // ───────────────────────── 📦 SCATOLA NERA ─────────────────────────
@@ -52,18 +54,17 @@
   // B: niente pulizia, 1500 ms, poi la fotocamera
   // C: RICARICA la pagina in modo Pezzo (?modo=pezzo): GPU e fotocamera pulite per forza. Predefinita.
   // D: quella del 13/12 (loseContext + 150 ms): ha fatto cadere Chrome sul Pixel. Solo per confronto.
+  // E è la PREDEFINITA: sul Pixel (Chrome 158, PowerVR) 5 cambi su 5 senza cadute (13/12). G, H, I sono scritte nel codice
+  // ma DISATTIVATE (piazzola in stand-by: non servono più per la bisezione).
   const STRATEGIE = {
-    A: "spegnimento ordinato (ancore liberate PRIMA della fine) + 1 s, poi fotocamera (predefinita)",
-    G: "spegnimento ordinato, poi SOLO la ricarica in modo Pezzo (niente DOM/canvas/fullscreen dopo la fine)",
-    H: "PROVA: dopo la fine solo togliere il canvas WebGL dal DOM, poi ricarica",
-    I: "PROVA: dopo la fine solo uscire dal fullscreen, poi ricarica",
-    E: "ricarica la pagina con la sessione AR ancora aperta (niente session.end)",
+    E: "ricarica la pagina con la sessione AR ancora aperta (niente session.end) — PREDEFINITA, provata sul Pixel",
+    A: "spegnimento ordinato (ancore liberate prima della fine) + 1 s, poi fotocamera",
     F: "PROVA: spegnimento ordinato e uscita, senza fotocamera",
     B: "spegnimento ordinato + 1,5 s, niente pulizia",
-    C: "spegnimento ordinato, poi ricarica in modo Pezzo (con DOM prima)",
+    C: "spegnimento ordinato, poi ricarica in modo Pezzo",
     D: "⚠ quella caduta il 13/12 (end subito + loseContext + 150 ms), solo confronto",
   };
-  const ORDINE_SICUREZZA = ["G", "A", "E", "H", "I", "F", "B", "C", "D"];
+  const ORDINE_SICUREZZA = ["E", "A", "F", "B", "C", "D"];
   const CHIAVE_CADUTE = "visione-ar-strategie", CHIAVE_CAMBIO = "visione-ar-cambio";
   const leggiJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || "null") || d; } catch (e) { return d; } };
   const scriviJson = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* pazienza */ } };
@@ -1169,7 +1170,7 @@
   let inCambio = false;
   /** Comincia un cambio: si scrive QUALE strategia, così se Chrome muore la prossima apertura lo sa. */
   function iniziaCambio(verso) {
-    const x = S.strategia in STRATEGIE ? S.strategia : "A";
+    const x = S.strategia in STRATEGIE ? S.strategia : "E";
     cambio = { verso, t0: performance.now(), strategia: x };
     scriviJson(CHIAVE_CAMBIO, { verso, strategia: x, t0: Date.now(), aperture: 0 });
     passo(`cambio → ${verso === "pezzo" ? "Pezzo" : "Segnaposto"} con la strategia ${x}`);
@@ -1426,7 +1427,7 @@
       else { caduta = cambioPrecedente.strategia; segnaStrategia(caduta, "cadute"); scriviJson(CHIAVE_CAMBIO, null); passo(`⛔ caduta durante il cambio con la strategia ${caduta}`); }
     }
     if (caduta) {
-      const prossima = ORDINE_SICUREZZA.find((x) => !(statStrategie[x] && statStrategie[x].cadute)) || "A";
+      const prossima = ORDINE_SICUREZZA.find((x) => !(statStrategie[x] && statStrategie[x].cadute)) || "E";
       S.strategia = prossima; salva();
       testo = `⛔ L'ultima volta Chrome è CADUTO durante il cambio di modo (strategia ${caduta}: ${STRATEGIE[caduta]}).\n`;
       testo += `Ho scelto per adesso la strategia ${prossima}: ${STRATEGIE[prossima]}.\n`;
