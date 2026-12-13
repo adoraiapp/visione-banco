@@ -384,6 +384,198 @@
     };
   }
 
+  // ── MODO «PEZZO»: fotocamera NORMALE (getUserMedia), niente WebXR ──────────────────────────
+  // Coordinate della fotocamera: x a destra, y in SU, z in AVANTI. Pixel: (0,0) in alto a sinistra.
+  // Intrinseci: focale `f` in pixel (misurata al cambio di modo), centro ottico al centro dell'immagine.
+
+  /** Omografia da 4 punti (DLT con h33 = 1): src [x,y] → dst [x,y]. */
+  function omografia4(src, dst) {
+    const A = [], b = [];
+    for (let i = 0; i < 4; i++) {
+      const [x, y] = src[i], [u, v] = dst[i];
+      A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+      A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+    }
+    // Gauss con pivot
+    for (let c = 0; c < 8; c++) {
+      let p = c;
+      for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+      if (Math.abs(A[p][c]) < 1e-12) return null;
+      [A[c], A[p]] = [A[p], A[c]]; [b[c], b[p]] = [b[p], b[c]];
+      for (let r = 0; r < 8; r++) if (r !== c) {
+        const k = A[r][c] / A[c][c];
+        for (let k2 = c; k2 < 8; k2++) A[r][k2] -= k * A[c][k2];
+        b[r] -= k * b[c];
+      }
+    }
+    const h = b.map((v, i) => v / A[i][i]);
+    return [[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], 1]];
+  }
+
+  /**
+   * Il centro 3D di un QR nella fotocamera normale, dalla grandezza nota. Un'etichetta fuori asse
+   * (angolo θ) si vede più grande se è girata verso il telefono (1/cos²θ) che se è parallela
+   * all'immagine (1/cosθ): si usa la via di mezzo (cos^1,5 θ) e l'errore che resta (≤ 1 − √cosθ)
+   * entra nella fascia (erroreModoPezzo).
+   */
+  function puntoCamera(angoli, f, cx, cy, latoM) {
+    const c = centroQr(angoli), s = latoApparentePx(angoli);
+    if (!(s > 0) || !(f > 0)) return null;
+    const dir = normalizza([(c.x - cx) / f, -(c.y - cy) / f, 1]);
+    const d = (f * latoM) / (s * Math.pow(dir[2], 1.5));
+    return scala(dir, d);
+  }
+
+  /**
+   * La POSA DEL CARTELLO nella fotocamera normale dai 4 angoli (omografia → [r1 r2 t]).
+   * Nessuna gravità qui: il «su» del cartello è il su del QR stampato (appeso dritto); fra i 4 modi
+   * di numerare gli angoli si prende quello col «su» più vicino al su dell'immagine.
+   * Restituisce C (centro), r (destra), u (su), n (normale verso la fotocamera).
+   */
+  function posaQuadrato(angoli, f, cx, cy, latoM) {
+    const L2 = latoM / 2;
+    const piano = [[-L2, L2], [L2, L2], [L2, -L2], [-L2, -L2]];
+    const norm = angoli.map((a) => [(a.x - cx) / f, -(a.y - cy) / f]);
+    let migliore = null;
+    for (let k = 0; k < 4; k++) {
+      const dst = [0, 1, 2, 3].map((i) => norm[(i + k) % 4]);
+      const H = omografia4(piano, dst);
+      if (!H) continue;
+      const h1 = [H[0][0], H[1][0], H[2][0]], h2 = [H[0][1], H[1][1], H[2][1]], h3 = [H[0][2], H[1][2], H[2][2]];
+      let lam = 2 / (lunghezza(h1) + lunghezza(h2));
+      if (h3[2] * lam < 0) lam = -lam; // davanti alla fotocamera
+      let r1 = scala(h1, lam), r2 = scala(h2, lam);
+      const t = scala(h3, lam);
+      // ortonormalizza
+      r1 = normalizza(r1); r2 = normalizza(diff(r2, scala(r1, punto(r1, r2))));
+      let n = vettoriale(r1, r2);
+      if (punto(n, scala(t, -1)) < 0) n = scala(n, -1);
+      const cand = { C: t, r: r1, u: r2, n };
+      if (!migliore || r2[1] > migliore.u[1]) migliore = cand;
+    }
+    return migliore;
+  }
+
+  /** Il «su» del mondo nelle coordinate della fotocamera posteriore, da DeviceOrientationEvent (β, γ in gradi; telefono in verticale). */
+  function suDaOrientamento(beta, gamma) {
+    const b = (beta * Math.PI) / 180, g = (gamma * Math.PI) / 180;
+    const d = [-Math.cos(b) * Math.sin(g), Math.sin(b), Math.cos(b) * Math.cos(g)]; // nel telefono: x destra, y su, z fuori dallo schermo
+    return normalizza([d[0], d[1], -d[2]]); // la fotocamera dietro guarda verso −z del telefono
+  }
+
+  /**
+   * La POSA DEL CARTELLO nella fotocamera normale CON LA GRAVITÀ (il «su» del telefono): la stessa ricerca
+   * vincolata dell'AR (cartello dritto su un muro: normale orizzontale, lati dritti; si cerca il giro ψ e
+   * l'inclinazione φ). L'omografia libera da lontano è instabile (1 px di rumore = 30° di errore): questa no.
+   */
+  function posaCartelloConGravita(angoli, f, cx, cy, latoM, centro, su) {
+    const up = normalizza(su);
+    const togli = (v) => normalizza(diff(v, scala(up, punto(v, up))));
+    const versoCam = togli(scala(centro, -1)) || [0, 0, -1];
+    const lato = normalizza(vettoriale(up, versoCam));
+    const normaleDa = (psi, phi) => {
+      const hz = normalizza(somma(scala(versoCam, Math.cos(psi)), scala(lato, Math.sin(psi))));
+      return normalizza(somma(scala(hz, Math.cos(phi)), scala(up, Math.sin(phi))));
+    };
+    const px = (P) => ({ x: cx + (f * P[0]) / P[2], y: cy - (f * P[1]) / P[2] });
+    const errore = (psi, phi) => {
+      const n = normaleDa(psi, phi);
+      const r = normalizza(vettoriale(up, n)), u = normalizza(vettoriale(n, r));
+      let e = 0;
+      for (const [a, b] of [[-1, 1], [1, 1], [1, -1], [-1, -1]]) {
+        const q = px(somma(centro, somma(scala(r, (a * latoM) / 2), scala(u, (b * latoM) / 2))));
+        let m = Infinity;
+        for (const v of angoli) m = Math.min(m, (v.x - q.x) ** 2 + (v.y - q.y) ** 2);
+        e += m;
+      }
+      return e;
+    };
+    const Gr = Math.PI / 180;
+    const cerca = (a0, a1, passo, f0, f1) => {
+      let best = { e: Infinity, psi: 0, phi: 0 };
+      for (let a = a0; a <= a1 + 1e-9; a += passo) for (let b = f0; b <= f1 + 1e-9; b += passo) {
+        const e = errore(a * Gr, b * Gr);
+        if (e < best.e) best = { e, psi: a, phi: b };
+      }
+      return best;
+    };
+    const affina = (b) => { let x = b; for (const p of [0.5, 0.1]) x = cerca(x.psi - 4 * p, x.psi + 4 * p, p, x.phi - 4 * p, x.phi + 4 * p); return x; };
+    const best = affina(cerca(-75, 75, 1.5, -30, 30));
+    const opposto = best.psi >= 0 ? affina(cerca(-75, -3, 1.5, -30, 30)) : affina(cerca(3, 75, 1.5, -30, 30));
+    // quasi di fronte, i due giri ±ψ spiegano gli angoli quasi uguale (ambiguità del quadrato visto di fronte):
+    // si usa la via di mezzo e si DICHIARA la metà della differenza come incertezza
+    const doppio = Math.abs(best.psi) > 3 && opposto.e < best.e * 2 + 4;
+    const psiUso = doppio ? (best.psi + opposto.psi) / 2 : best.psi;
+    const n = normaleDa(psiUso * Gr, best.phi * Gr);
+    // quanto è incerto il giro: fin dove l'errore resta dentro il rumore degli angoli (≈1,5 px per angolo)
+    const soglia = best.e + 4 * 1.5 * 1.5;
+    let dSu = 0, dGiu = 0;
+    while (dSu < 45 && errore((best.psi + dSu + 0.5) * Gr, best.phi * Gr) <= soglia) dSu += 0.5;
+    while (dGiu < 45 && errore((best.psi - dGiu - 0.5) * Gr, best.phi * Gr) <= soglia) dGiu += 0.5;
+    const incertezzaGradi = Math.max(dSu, dGiu) + (doppio ? Math.abs(best.psi - opposto.psi) / 2 : 0);
+    return {
+      C: centro, n, incertezzaGradi, u: normalizza(diff(up, scala(n, punto(up, n)))) || up, psi: psiUso, phi: best.phi, errore: best.e,
+      storto: Math.abs(best.phi) > 15, ambiguo: incertezzaGradi > 25, psiOpposto: opposto.psi,
+    };
+  }
+
+  /**
+   * Dalla fotocamera alla MAPPA DEI SEGNAPOSTI, usando il cartello visto (posa in camera `pc`) e la
+   * sua voce nella mappa ({ pos, n }, su = +y). Restituisce la funzione punto-camera → punto-mappa.
+   */
+  function daCameraAMappa(pc, voce) {
+    const up = [0, 1, 0];
+    const nM = normalizza([voce.n[0], 0, voce.n[2]]);
+    const rM = normalizza(vettoriale(up, nM));
+    // la fotocamera ha z in AVANTI (terna sinistra rispetto al mondo, che ha z verso chi guarda):
+    // la «destra» del cartello qui è normale × su, nel mondo su × normale
+    const rC = normalizza(vettoriale(pc.n, pc.u));
+    return (X) => {
+      const d = diff(X, pc.C);
+      return somma(voce.pos, somma(scala(rM, punto(d, rC)), somma(scala(up, punto(d, pc.u)), scala(nM, punto(d, pc.n)))));
+    };
+  }
+
+  /**
+   * Errore in più (m) nel modo Pezzo, da aggiungere alla fascia: focale (3 % se misurata, 15 % se no)
+   * sulla differenza di profondità pezzo-cartello, l'incertezza del giro del cartello (almeno 5°) sullo spostamento,
+   * e l'etichetta fuori asse (distanza × (1 − √cosθ)).
+   */
+  function erroreModoPezzo(dZ, spostamento, focaleMisurata, distanza, cosAsse, incertezzaGradi) {
+    const obliqua = distanza && cosAsse ? distanza * (1 - Math.sqrt(cosAsse)) : 0;
+    const giro = Math.max(5, incertezzaGradi || 0);
+    return Math.abs(dZ) * (focaleMisurata ? 0.03 : 0.15) + Math.abs(spostamento) * Math.sin((giro * Math.PI) / 180) + obliqua;
+  }
+
+  // ── LA MAPPA DEI SEGNAPOSTI (privata, nel telefono: niente cloud) ──────────────────────────
+  /** Dalla sessione AR: per ogni cartello con piazzola, posizione, normale e altezza sul pavimento. */
+  function creaMappa(cartelli, adesso) {
+    const segnaposti = {};
+    for (const c of cartelli) {
+      if (!c.pos || !c.n || c.yPav == null) continue;
+      segnaposti[String(c.numero)] = { pos: c.pos.slice(), n: normalizza([c.n[0], 0, c.n[2]]), altezza: c.pos[1] - c.yPav };
+    }
+    return { versione: 1, salvata: adesso || null, segnaposti };
+  }
+  /**
+   * Basta inquadrare UN cartello: dalla sua posa di adesso (pos, n) si rimettono TUTTI i segnaposti
+   * della mappa nel mondo di adesso (giro attorno alla verticale + traslazione).
+   * Restituisce { numero: { pos, n, yPav } } oppure null se quel cartello non è nella mappa.
+   */
+  function mappaInMondo(mappa, numero, pos, n) {
+    const rif = mappa && mappa.segnaposti && mappa.segnaposti[String(numero)];
+    if (!rif) return null;
+    const a = Math.atan2(rif.n[0], rif.n[2]), b = Math.atan2(n[0], n[2]);
+    const g = b - a, c = Math.cos(g), s = Math.sin(g);
+    const gira = (v) => [c * v[0] + s * v[2], v[1], -s * v[0] + c * v[2]];
+    const out = {};
+    for (const [k, v] of Object.entries(mappa.segnaposti)) {
+      const p = somma(pos, gira(diff(v.pos, rif.pos)));
+      out[k] = { pos: p, n: gira(v.n), yPav: p[1] - v.altezza };
+    }
+    return out;
+  }
+
   /**
    * IL VERSO DELL'IMMAGINE, deciso dal MOVIMENTO (deterministico, nessuna ipotesi sulla texture):
    * con due letture dello stesso QR da due pose diverse, per ogni ipotesi (dritta / capovolta) si
@@ -688,5 +880,6 @@
     omografiaQuadrato, versioneDaImmagine, controllaVersione, viciniDaControllare, testoSerie,
     tipoVerde, erroreLato, versioneDaJsqr, ritaglioQr,
     ndcDaPixel, specchiaY, puntoDaAngoli, decidiVersoDalMoto, orientaCartello,
+    omografia4, puntoCamera, posaQuadrato, suDaOrientamento, posaCartelloConGravita, daCameraAMappa, erroreModoPezzo, creaMappa, mappaInMondo,
   };
 });

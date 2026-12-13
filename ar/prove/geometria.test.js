@@ -258,6 +258,60 @@ function controlli(G, D) {
     }
   }
 
+  // 15. MODO PEZZO: fotocamera normale, cartello + pezzo nello stesso fotogramma
+  {
+    const w = 2160, h = 3840, f = 3000, cx = w / 2, cy = h / 2;
+    const cam = [0.2, 1.2, -1.5], beccheggio = (-10 * Math.PI) / 180, imb = (-5 * Math.PI) / 180;
+    const fwd = [Math.sin(imb) * -Math.cos(beccheggio) * -1 * -1, Math.sin(beccheggio), -Math.cos(imb) * Math.cos(beccheggio)];
+    fwd[0] = -Math.sin(imb) * Math.cos(beccheggio);
+    const right = G.normalizza(G.vettoriale(fwd, [0, 1, 0])), up = G.vettoriale(right, fwd);
+    const px = (p) => { const d = G.diff(p, cam); const X = G.punto(d, right), Y = G.punto(d, up), Z = G.punto(d, fwd); return { x: cx + (f * X) / Z, y: cy - (f * Y) / Z }; };
+    const quadrato = (c, n, lato) => { const r = G.normalizza(G.vettoriale([0, 1, 0], n)), u = G.vettoriale(n, r); return [[-1, 1], [1, 1], [1, -1], [-1, -1]].map(([a, b]) => px(G.somma(c, G.somma(G.scala(r, (a * lato) / 2), G.scala(u, (b * lato) / 2))))); };
+    const mappa = { versione: 1, segnaposti: { 53: { pos: [0, 1.35, -3], n: [0, 0, 1], altezza: 1.35 }, 54: { pos: [8, 1.35, -3], n: [0, 0, 1], altezza: 1.35 } } };
+    const pc = G.posaQuadrato(quadrato([0, 1.35, -3], [0, 0, 1], 0.15), f, cx, cy, 0.15);
+    ok(pc && Math.abs(G.lunghezza(pc.C) - G.lunghezza(G.diff([0, 1.35, -3], cam))) < 0.03 && pc.u[1] > 0.9, "posa del cartello nella fotocamera normale (distanza e «su»)");
+    // con la gravità e 1 px di rumore sugli angoli (come il lettore vero): la posa resta buona
+    const suCam = [G.punto([0, 1, 0], right), G.punto([0, 1, 0], up), G.punto([0, 1, 0], fwd)];
+    ok(G.lunghezza(G.diff(G.suDaOrientamento(80, 0), [0, Math.cos(0.1745), -Math.sin(0.1745)])) < 0.01, "il «su» dal DeviceOrientation (β = 80°: telefono chinato di 10°)");
+    const rumore1 = [[1, -1], [-1, 1], [1, 1], [-1, -1]];
+    const angCart = quadrato([0, 1.35, -3], [0, 0, 1], 0.15).map((a2, i) => ({ x: a2.x + rumore1[i][0], y: a2.y + rumore1[i][1] }));
+    const pcOm = G.posaQuadrato(angCart, f, cx, cy, 0.15);
+    const pcG = G.posaCartelloConGravita(angCart, f, cx, cy, 0.15, G.puntoCamera(angCart, f, cx, cy, 0.15), suCam);
+    const nVeraCam = [G.punto([0, 0, 1], right), G.punto([0, 0, 1], up), G.punto([0, 0, 1], fwd)];
+    const gr = (a2, b2) => (Math.acos(Math.min(1, G.punto(G.normalizza(a2), G.normalizza(b2)))) * 180) / Math.PI;
+    ok(gr(pcG.n, nVeraCam) <= pcG.incertezzaGradi + 1, `con la gravità, 1 px di rumore: la normale sbaglia ${gr(pcG.n, nVeraCam).toFixed(1)}° e la pagina DICHIARA ±${pcG.incertezzaGradi}° (senza gravità ${gr(pcOm.n, nVeraCam).toFixed(1)}°)`);
+    const M = G.daCameraAMappa(pcG, mappa.segnaposti[53]);
+    const recinti = {};
+    for (const [k, v] of Object.entries(mappa.segnaposti)) recinti[k] = G.creaRecinto(v.pos, v.n, v.pos[1] - v.altezza, 0.6, 2);
+    const prova = (vero, seg) => {
+      const versoCam = G.normalizza(G.diff(cam, vero));
+      const Xc = G.puntoCamera(quadrato(vero, versoCam, 0.03048), f, cx, cy, 0.03048);
+      const pm = M(Xc);
+      const dZ = G.lunghezza(Xc) - G.lunghezza(pc.C), sp = G.lunghezza(G.diff(pm, mappa.segnaposti[53].pos));
+      const extra = G.erroreModoPezzo(dZ, sp, true, G.lunghezza(Xc), Xc[2] / G.lunghezza(Xc), pcG.incertezzaGradi);
+      return { errore: G.lunghezza(G.diff(pm, vero)), extra, stato: G.statoPezzo(seg, pm, recinti, { fascia: 0.05, fasciaExtra: extra }).stato, pm };
+    };
+    const dentro = prova([0.05, 0.8, -2.5], 53), altro = prova([0.15, 1.0, -2.5], 54), bordo = prova([0.3, 0.8, -2.5], 53), fuori = prova([0.6, 1.0, -2.5], 53);
+    ok(dentro.errore < 0.05 + dentro.extra, `pezzo ricostruito nella mappa: errore ${(dentro.errore * 100).toFixed(1)} cm, dentro l'errore dichiarato ${(dentro.extra * 100).toFixed(1)} cm`);
+    ok(dentro.stato === "verde" && altro.stato === "rosso" && bordo.stato === "giallo" && fuori.stato === "rosso",
+      `modo Pezzo: dentro ${dentro.stato}, del 54 ${altro.stato}, sul bordo ${bordo.stato} (${bordo.pm.map((v) => v.toFixed(3))}, err ${bordo.errore.toFixed(3)}), fuori ${fuori.stato}`);
+    ok(G.erroreModoPezzo(1.4, 0.1, true) < 0.06 && G.erroreModoPezzo(1.4, 0.1, false) > 0.2, "senza focale misurata l'errore è grande (giallo)");
+  }
+  // 16. LA MAPPA: salva → riapri → inquadra UN cartello → tutte le piazzole
+  {
+    const viste = [{ numero: 53, pos: [0.3, 1.3, -2], n: [0, 0, 1], yPav: 0 }, { numero: 54, pos: [5.3, 1.25, -2.5], n: [-0.6, 0, 0.8], yPav: 0 }];
+    const salvata = JSON.parse(JSON.stringify(G.creaMappa(viste, "2026-12-13")));
+    // nuova sessione: mondo girato di 40° e spostato; si vede solo il 53
+    const g = (40 * Math.PI) / 180, c = Math.cos(g), s2 = Math.sin(g), sp = [1, 0.1, 2];
+    const nuovo = (v) => [c * v[0] + s2 * v[2], v[1], -s2 * v[0] + c * v[2]];
+    const in53 = G.somma(nuovo(viste[0].pos), sp);
+    const rimessa = G.mappaInMondo(salvata, 53, in53, nuovo(viste[0].n));
+    const atteso54 = G.somma(nuovo(viste[1].pos), sp);
+    ok(rimessa && G.lunghezza(G.diff(rimessa[54].pos, atteso54)) < 0.01, "dalla mappa: inquadrato il 53, il 54 torna al suo posto");
+    ok(rimessa && Math.abs(rimessa[54].yPav - 0.1) < 0.01 && G.lunghezza(G.diff(rimessa[54].n, G.normalizza(nuovo(viste[1].n)))) < 0.01, "…col suo pavimento e la sua direzione");
+    ok(G.mappaInMondo(salvata, 99, in53, [0, 0, 1]) === null, "un cartello che non è nella mappa non rimette niente");
+  }
+
   // 11. i dati finti
   ok(D.CODICI.length === 68, "68 codici finti come le etichette del banco");
   ok(D.leggiQr("https://filo.gravaix.com/#/s/i/00_0000%2FFINTO0001_A%2310?g=1").codice === "FINTO0001", "il codice dentro l'indirizzo");
@@ -319,6 +373,11 @@ const GUASTI = {
   "piano-riflesso preso per pavimento (seconda prova)": { scegliPavimento: (o) => (o.pianiOrizzontali && o.pianiOrizzontali.length ? { y: Math.min(...o.pianiOrizzontali), fonte: "piano orizzontale", scartati: [] } : G0.scegliPavimento(o)) },
   "pallino sopra la barra (seconda prova)": { aBordo: (pr, W, H, m) => G0.aBordo(pr, W, H, m) },
   "orientamento dal solo «di fronte» (seconda prova)": { orientaCartello: (o) => { const c = G0.trasformaPunto(o.posa, [0, 0, 0]); return { n: G0.normalizza([c[0] - o.centro[0], 0, c[2] - o.centro[2]]), psi: 0, phi: 0, storto: false, ambiguo: false }; } },
+  "modo Pezzo: cartello dalla sola omografia (senza gravità)": { posaCartelloConGravita: (a, f, cx, cy, l) => G0.posaQuadrato(a, f, cx, cy, l) },
+  "modo Pezzo: y della fotocamera non girata": { puntoCamera: (a, f, cx, cy, l) => { const p = G0.puntoCamera(a, f, cx, cy, l); return p && [p[0], -p[1], p[2]]; } },
+  "modo Pezzo: normale del cartello al contrario": { daCameraAMappa: (pc, v) => G0.daCameraAMappa({ ...pc, n: G0.scala(pc.n, -1) }, v) },
+  "modo Pezzo: focale presa per buona senza misura": { erroreModoPezzo: (dZ, sp) => G0.erroreModoPezzo(dZ, sp, true) },
+  "mappa senza il giro (1 cartello)": { mappaInMondo: (m, k, pos) => { const r = m.segnaposti[String(k)]; if (!r) return null; const o = {}; for (const [kk, v] of Object.entries(m.segnaposti)) { const p = G0.somma(pos, G0.diff(v.pos, r.pos)); o[kk] = { pos: p, n: v.n, yPav: p[1] - v.altezza }; } return o; } },
   "y non capovolta (13/12)": { puntoDaAngoli: (a, w, h, cap, P, posa, l) => G0.puntoDaAngoli(a, w, h, false, P, posa, l) },
   "piazzola all'altezza del telefono (13/12)": { creaRecinto: (c, n, y, L, P) => G0.creaRecinto(c, n, 1.45, L, P) },
   "verso deciso a caso (13/12)": { decidiVersoDalMoto: () => ({ capovolta: false, moto: 1, errori: null }) },

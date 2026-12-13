@@ -124,7 +124,8 @@
     $("cGialli").textContent = String(conta.giallo);
     $("cPiazzole").textContent = Object.values(cartelli).filter((c) => c.n).map((c) => c.numero).join(" · ") || "nessuna";
     const dc = distanzeCartello.length ? ` · cartello letto fino a ${fmt(Math.max(...distanzeCartello))} m` : "";
-    $("diag").textContent = `${modoAttivo === "ar" ? "AR" : "2D"} · camera ${risoluzione} · ${giriAlSecondo.toFixed(1)} giri/s · batteria ${batteria} · ${nomeLettore}${dc}`;
+    const pz = modoAttivo === "2d" ? ` · fuoco ${camInfo.fuoco} · QR 33 mm fino a ${distMax33 == null ? "–" : fmt(distMax33) + " m"} · cambio ${cambioMs.pezzo ?? "–"} ms` : (cambioMs.segnaposto != null ? ` · cambio ${cambioMs.segnaposto} ms` : "");
+    $("diag").textContent = `${modoAttivo === "ar" ? "📍 AR" : "🔩 PEZZO"} · camera ${modoAttivo === "2d" ? camInfo.risoluzione : risoluzione} · ${giriAlSecondo.toFixed(1)} giri/s · batteria ${batteria}${pz} · ${nomeLettore}${dc}`;
   }
   function contaGiro() {
     giri++;
@@ -176,6 +177,7 @@
   function cambiaModo(m) {
     S.modo = m; salva();
     document.querySelectorAll("[data-modo]").forEach((b) => b.classList.toggle("scelto", b.dataset.modo === m));
+    const td = $("tastoDettagli"); if (td) td.textContent = m === "dettagli" ? "👁 Dettagli completi" : "👁 Solo segnaposto";
     document.querySelectorAll("#strato .pallino").forEach((el) => el.classList.toggle("dettagli", m === "dettagli"));
   }
 
@@ -302,6 +304,8 @@
     sessione = await navigator.xr.requestSession("immersive-ar", init);
     const tela = document.createElement("canvas");
     gl = tela.getContext("webgl2", { xrCompatible: true, alpha: true, antialias: true }) || tela.getContext("webgl", { xrCompatible: true, alpha: true });
+    // nuova sessione = nuovo contesto WebGL: il framebuffer della lettura va rifatto (bug trovato col cambio di modo)
+    fbo = null; fboTex = null; fboW = 0; fboH = 0;
     if (gl.makeXRCompatible) await gl.makeXRCompatible();
     strato3d = new XRWebGLLayer(sessione, gl);
     sessione.updateRenderState({ baseLayer: strato3d });
@@ -317,10 +321,14 @@
     preparaGl();
     modoAttivo = "ar";
     document.body.classList.add("in-ar");
+    aggiornaTastiModo();
     $("tastoTorcia").disabled = true;
     $("tastoTorcia").title = "In realtà aumentata la fotocamera la gestisce ARCore: niente torcia";
     avviso(`Realtà aumentata avviata (${spazioTipo}${funzioni.hit ? ", hit-test" : ""}${funzioni.ancore ? ", ancore" : ""}${funzioni.piani ? ", piani" : ""}).`);
-    sessione.addEventListener("end", () => { modoAttivo = null; sessione = null; document.body.classList.remove("in-ar"); mostraInizio(); });
+    sessione.addEventListener("end", () => {
+      modoAttivo = null; sessione = null; document.body.classList.remove("in-ar");
+      if (cambio && cambio.verso === "pezzo") { svuotaScena(); avvia2D(""); } else mostraInizio();
+    });
     sessione.requestAnimationFrame(fotogramma);
   }
 
@@ -392,6 +400,10 @@
       const pt = G.puntoDaAngoli(l.angoli, lettura.w, lettura.h, capovolta, foto.proiezione, foto.posa, latoM);
       if (!pt || pt.dQr > 15) continue;
       const raggio = pt.raggio, dQr = pt.dQr, posQr = pt.pos;
+      if (info.tipo === "segnaposto") {
+        const avanti = G.normalizza(G.trasformaDirezione(foto.posa, [0, 0, -1]));
+        ultimoCartelloVisto = { numero: info.numero, Z: G.punto(G.diff(posQr, raggio.origine), avanti), t: performance.now() };
+      }
       // (X) la versione con jsQR sul ritaglio: SOLO per i pezzi (per loro la profondità dipende dal tipo di etichetta).
       // Il cartello ha il lato noto (150 mm): il suo controllo è il MURO (hit-test d'accordo con la grandezza).
       let ctrlV = { ok: true, motivo: "" };
@@ -461,7 +473,7 @@
     // (N69) a che distanza si legge il cartello dentro l'AR: si misura e si mostra
     distanzeCartello.push(a.dQr);
     if (c) { c.ultimaDist = a.dQr; c.maxDist = Math.max(c.maxDist || 0, a.dQr); }
-    if (c && c.n && G.lunghezza(G.diff(c.pos, a.posQr)) <= S.sogliaUnione) return; // già fatto
+    if (c && c.n && !c.daMappa && G.lunghezza(G.diff(c.pos, a.posQr)) <= S.sogliaUnione) return; // già fatto
     if (!c) { c = cartelli[numero] = { numero, targa: creaTarga(numero), el: creaPallino(), ultimaDist: a.dQr, maxDist: a.dQr }; }
     // L'ORIENTAMENTO dai 4 angoli del QR (lato noto 150 mm + intrinseci della vista): il muro di ARCore non serve
     const or = G.orientaCartello({ angoli: a.angoli, w: a.w, h: a.h, capovolta, proiezione: a.foto.proiezione, posa: a.foto.posa, latoM: D.LATO_CARTELLO_MM / 1000, centro: a.posQr });
@@ -493,7 +505,9 @@
     const nOr = G.normalizza([or.n[0], 0, or.n[2]]);
     c.n = nOr; c.nLocale = nOr; c.fonteN = "angoli del QR";
     c.motivo = "";
+    c.daMappa = false;
     avviso(`Piazzola ${numero}: ${fmt(S.L)}×${fmt(S.P)} m davanti al cartello${c.dubbio ? " (DA CONFERMARE: " + c.dubbio + ")" : ""}.`, c.dubbio ? "giallo" : "info");
+    if (!c.dubbio) await dallaMappa(c, frame);
     // il pavimento: hit-test verso il BASSO dal cartello (resta acceso finché trova)
     if (funzioni.hit && !c.sorgenteGiu) {
       try {
@@ -557,6 +571,7 @@
   function fotogramma(t, frame) {
     if (!sessione) return;
     sessione.requestAnimationFrame(fotogramma);
+    if (cambio && cambio.verso === "segnaposto") { cambioMs.segnaposto = Math.round(performance.now() - cambio.t0); cambio = null; }
     const posa = frame.getViewerPose(spazio);
     tracciato = !!posa && !posa.emulatedPosition;
     gl.bindFramebuffer(gl.FRAMEBUFFER, strato3d.framebuffer);
@@ -597,6 +612,7 @@
         if (r.length) c.hitGiu = r[0].getPose(spazio).transform.position.y; // resta acceso: il primo colpo può essere un riflesso
       }
       const pav = G.scegliPavimento({ yTelefono: view.transform.position.y, yCartello: pos[1], hitGiu: c.hitGiu, pianiOrizzontali: piani, localFloor: spazioTipo === "local-floor" });
+      if (pav.y === null && c.daMappa) { pav.y = c.yPavMappa; pav.fonte = "mappa"; }
       c.yPav = pav.y; c.fontePav = pav.fonte; c.scartati = pav.scartati;
       // la piazzola: solo col muro E col pavimento trovato davvero (mai in aria)
       if (c.n && pav.y !== null) { c.rec = G.creaRecinto(pos, c.n, pav.y, S.L, S.P); recinti[c.numero] = c.rec; } else c.rec = null;
@@ -617,6 +633,7 @@
     }
     aggiornaDom({ view, recinti });
     if (diagnosi) disegnaDiagnosi(view);
+    if (Object.keys(recinti).length && t - ultimoSalvataggio > 2000) { ultimoSalvataggio = t; salvaMappa(); }
     aggiornaTesta();
   }
 
@@ -715,6 +732,7 @@
     const cp = view.transform.position;
     righe.push(`camera ${risoluzione} · lettura ${versoLettura} · immagine: ${capovolta === null ? "DA DECIDERE" : capovolta ? "capovolta" : "dritta"}` +
       (statoVerso.errori ? ` (moto ${statoVerso.moto.toFixed(2)}, errore dritta ${statoVerso.errori.dritta.toFixed(3)} / capovolta ${statoVerso.errori.capovolta.toFixed(3)})` : ""));
+    righe.push(`modo SEGNAPOSTO · mappa: ${mappa ? Object.keys(mappa.segnaposti).join(", ") + (allineata ? " (agganciata)" : " (inquadra un cartello)") : "nessuna"} · cambio Pezzo→AR ${cambioMs.segnaposto ?? "–"} ms · AR→Pezzo ${cambioMs.pezzo ?? "–"} ms`);
     righe.push(`spazio ${spazioTipo} · telefono a y = ${fmt(cp.y)} m · hit-test ${funzioni.hit ? "sì" : "no"} · ancore ${funzioni.ancore ? "sì" : "no"} · piani ${funzioni.piani ? "sì" : "no"}`);
     for (const c of Object.values(cartelli)) {
       if (!c.pos) continue;
@@ -741,35 +759,81 @@
     $("diagTesto").textContent = righe.join("\n");
   }
 
-  // ═════════════════════════ MODO 2D (riserva, senza aggancio) ═════════════════════════
-  let flusso = null, traccia = null, torciaAccesa = false, giro2d = null;
+  // ═════════════════════════ MODO «PEZZO» (fotocamera NORMALE, senza aggancio) ═════════════════════════
+  // In AR la fotocamera è di ARCore a fuoco fisso: i QR piccoli sono sfocati. Qui getUserMedia con la
+  // risoluzione più alta che regge e il fuoco continuo, se c'è. VERDE/ROSSO solo se nello STESSO
+  // fotogramma si vede anche un cartello della MAPPA e la focale è misurata; se no cobalto (o giallo).
+  let flusso = null, traccia = null, torciaAccesa = false, giro2d = null, zoomAttuale = 1;
+  let camInfo = { risoluzione: "–", fuoco: "–", zoom: "–" };
+  let focale = null; // { f (px, zoom 1), w, h, quando } misurata al cambio di modo
+  try { focale = JSON.parse(localStorage.getItem("visione-ar-focale") || "null"); } catch (e) { focale = null; }
+  let calibra = null; // { numero, Z, t } dall'ultima lettura del cartello in AR prima del cambio
+  let cambio = null; // { verso, t0 } per misurare il tempo di cambio
+  let cambioMs = { pezzo: null, segnaposto: null };
+  let distMax33 = null; // la distanza più grande a cui si è letto un QR da ~33 mm
+  let diagPezzo = "";
+  let gravita = null; // { beta, gamma, t } da DeviceOrientationEvent: il «su» del telefono
+  window.addEventListener("deviceorientation", (e) => { if (e.beta != null && e.gamma != null) gravita = { beta: e.beta, gamma: e.gamma, t: performance.now() }; });
+  function suDellaFotocamera() {
+    if (!gravita || performance.now() - gravita.t > 1500) return null;
+    const su = G.suDaOrientamento(gravita.beta, gravita.gamma);
+    const ang = ((screen.orientation && screen.orientation.angle) || 0) * Math.PI / 180; // in orizzontale: SOSPETTO, provato solo in verticale
+    if (!ang) return su;
+    return [su[0] * Math.cos(ang) + su[1] * Math.sin(ang), -su[0] * Math.sin(ang) + su[1] * Math.cos(ang), su[2]];
+  }
   const tela2d = document.createElement("canvas");
   async function avvia2D(motivo) {
     modoAttivo = "2d";
     document.body.classList.add("in-2d");
     nascondiInizio();
-    if (motivo) fisso(motivo + " Modo 2D senza aggancio: i pallini stanno sopra il QR solo mentre si vede.");
-    else fisso("Modo 2D senza aggancio: i pallini stanno sopra il QR solo mentre si vede.");
-    try {
-      flusso = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
-    } catch (e) {
-      fisso((motivo ? motivo + " " : "") + "Non riesco ad aprire la fotocamera: " + e.message + ". Controlla il permesso della fotocamera per questa pagina.");
-      return;
+    aggiornaTastiModo();
+    const spiega = mappa ? "Modo PEZZO: fotocamera normale (a fuoco). Verde/rosso solo se si vede anche un cartello. I pezzi letti qui NON hanno il pallino agganciato." : "Modo PEZZO senza mappa dei segnaposti: solo pallini cobalto. (La mappa si fa in modo Segnaposto.)";
+    fisso((motivo ? motivo + " " : "") + spiega);
+    // risoluzione NATIVA più grande (resizeMode none: niente ritagli, che cambierebbero la focale)
+    const voglio = { facingMode: { ideal: "environment" }, width: { ideal: 4096 }, height: { ideal: 4096 }, resizeMode: { ideal: "none" }, advanced: [{ focusMode: "continuous" }] };
+    try { flusso = await navigator.mediaDevices.getUserMedia({ audio: false, video: voglio }); }
+    catch (e) {
+      try { flusso = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } }); }
+      catch (e2) { fisso((motivo ? motivo + " " : "") + "Non riesco ad aprire la fotocamera: " + e2.message + ". Controlla il permesso della fotocamera per questa pagina."); return; }
     }
     const v = $("video");
     v.srcObject = flusso;
     await v.play().catch(() => {});
     traccia = flusso.getVideoTracks()[0];
     const cap = traccia.getCapabilities ? traccia.getCapabilities() : {};
+    if (cap.focusMode && cap.focusMode.includes("continuous")) { try { await traccia.applyConstraints({ advanced: [{ focusMode: "continuous" }] }); } catch (e) { /* pazienza */ } }
+    const st = traccia.getSettings ? traccia.getSettings() : {};
+    camInfo = { risoluzione: `${st.width || "?"}×${st.height || "?"}`, fuoco: st.focusMode || "non detto", zoom: cap.zoom ? `${cap.zoom.min}-${cap.zoom.max}` : "no" };
+    zoomAttuale = st.zoom || 1;
     $("tastoTorcia").disabled = !cap.torch;
     $("tastoTorcia").title = cap.torch ? "" : "Questa fotocamera non ha la torcia comandabile";
-    giro2d = setTimeout(leggi2d, 100);
+    $("tastoZoom").hidden = !(cap.zoom && cap.zoom.max >= 2);
+    giro2d = setTimeout(leggi2d, 50);
+  }
+  async function zoom() {
+    if (!traccia) return;
+    const cap = traccia.getCapabilities ? traccia.getCapabilities() : {};
+    if (!cap.zoom) return;
+    const nuovo = zoomAttuale >= 2 ? Math.max(1, cap.zoom.min) : Math.min(2, cap.zoom.max);
+    try { await traccia.applyConstraints({ advanced: [{ zoom: nuovo }] }); zoomAttuale = nuovo; } catch (e) { avviso("Lo zoom non va: " + e.message, "giallo"); }
+    $("tastoZoom").textContent = `🔍 ${zoomAttuale}×`;
+  }
+  /** La focale in pixel per questo video: misurata (scalata per risoluzione e zoom) o stimata. */
+  function focaleDi(vw, vh) {
+    const lungo = Math.max(vw, vh);
+    // vale solo con la stessa forma dell'immagine (un'altra forma è un altro ritaglio del sensore)
+    if (focale && focale.f > 0 && Math.abs(vw / vh - focale.w / focale.h) < 0.01) {
+      const k = lungo / Math.max(focale.w, focale.h);
+      return { f: focale.f * k * zoomAttuale, misurata: true };
+    }
+    return { f: ((lungo / 2) / Math.tan((35 * Math.PI) / 180)) * zoomAttuale, misurata: false }; // stima: 70° sul lato lungo
   }
   async function leggi2d() {
     if (modoAttivo !== "2d") return;
     const v = $("video");
     const vw = v.videoWidth, vh = v.videoHeight;
     if (vw && vh) {
+      if (cambio && cambio.verso === "pezzo") { cambioMs.pezzo = Math.round(performance.now() - cambio.t0); cambio = null; }
       risoluzione = `${vw}×${vh}`;
       tela2d.width = vw; tela2d.height = vh;
       tela2d.getContext("2d").drawImage(v, 0, 0, vw, vh);
@@ -779,33 +843,100 @@
       const W = window.innerWidth, H = window.innerHeight;
       const k = Math.max(W / vw, H / vh), ox = (W - vw * k) / 2, oy = (H - vh * k) / 2; // object-fit: cover
       const ora = performance.now();
-      for (const l of G.togliDoppioni(ris.map((r) => ({ testo: r.rawValue, angoli: r.cornerPoints })))) {
-        const info = D.leggiQr(l.testo);
-        if (info.tipo === "ignora") continue;
-        const c = G.centroQr(l.angoli);
-        const x = c.x * k + ox, y = c.y * k + oy;
-        if (info.tipo === "segnaposto") {
-          let cs = cartelli[info.numero];
-          if (!cs) cs = cartelli[info.numero] = { numero: info.numero, el: creaPallino(), targa: creaTarga(info.numero), n: null };
-          cs.visto2d = ora; cs.targa.style.display = "none";
-          disegnaPallino(cs.el, { x, y, stato: "cartello", numero: info.numero, segno: "", scheda: `<b>SEGNAPOSTO ${info.numero}</b><span>la piazzola si vede solo in AR</span>` });
-          continue;
+      const letture = G.togliDoppioni(ris.map((r) => ({ testo: r.rawValue, angoli: r.cornerPoints.map((c) => ({ x: c.x, y: c.y })) })))
+        .map((l) => ({ ...l, info: D.leggiQr(l.testo) })).filter((l) => l.info.tipo !== "ignora");
+      const Lc = D.LATO_CARTELLO_MM / 1000;
+      // la focale: misurata al cambio dall'AR (stesso posto, stesso cartello), poi tenuta in memoria
+      if (calibra && ora - calibra.t < 15000) {
+        const c = letture.find((l) => l.info.tipo === "segnaposto" && l.info.numero === calibra.numero);
+        if (c) {
+          const fz = (calibra.Z * G.latoApparentePx(c.angoli)) / Lc / zoomAttuale;
+          focale = { f: fz, w: vw, h: vh, quando: new Date().toISOString() };
+          try { localStorage.setItem("visione-ar-focale", JSON.stringify(focale)); } catch (e) { /* solo per oggi */ }
+          avviso(`Focale della fotocamera misurata col cartello ${calibra.numero}: ${Math.round(fz)} px.`);
+          calibra = null;
         }
+      }
+      const F = focaleDi(vw, vh), cx = vw / 2, cy = vh / 2;
+      // il cartello della mappa più grande nell'inquadratura
+      const cartelliVisti = letture.filter((l) => l.info.tipo === "segnaposto");
+      const rif = cartelliVisti.filter((l) => mappa && mappa.segnaposti[String(l.info.numero)])
+        .sort((a, b) => G.latoApparentePx(b.angoli) - G.latoApparentePx(a.angoli))[0];
+      let M = null, pc = null, recinti = {}, letti = {}, perchePosa = "";
+      const su = suDellaFotocamera();
+      if (rif && mappa) {
+        if (su) pc = G.posaCartelloConGravita(rif.angoli, F.f, cx, cy, Lc, G.puntoCamera(rif.angoli, F.f, cx, cy, Lc), su);
+        else { pc = G.posaQuadrato(rif.angoli, F.f, cx, cy, Lc); if (pc) pc.incertezzaGradi = 30; } // senza gravità: molto incerta
+        if (pc && (pc.storto || pc.ambiguo)) { perchePosa = pc.storto ? "cartello storto" : "giro del cartello ambiguo da qui: avvicinati"; pc = null; }
+        if (pc) {
+          M = G.daCameraAMappa(pc, mappa.segnaposti[String(rif.info.numero)]);
+          for (const [kk, vv] of Object.entries(mappa.segnaposti)) {
+            recinti[kk] = G.creaRecinto(vv.pos, vv.n, vv.pos[1] - vv.altezza, S.L, S.P);
+            letti[kk] = { pos: vv.pos, haPiazzola: true };
+          }
+        }
+      }
+      const righe = [`modo PEZZO · camera ${camInfo.risoluzione} (video ${vw}×${vh}) · fuoco ${camInfo.fuoco} · zoom ${zoomAttuale}× (${camInfo.zoom}) · torcia ${$("tastoTorcia").disabled ? "no" : "sì"}`,
+        `focale ${Math.round(F.f)} px ${F.misurata ? "MISURATA col cartello" : "STIMATA (70°): verdi e rossi diventano gialli"} · cambio AR→Pezzo ${cambioMs.pezzo ?? "–"} ms · Pezzo→AR ${cambioMs.segnaposto ?? "–"} ms`,
+        `mappa: ${mappa ? Object.keys(mappa.segnaposti).join(", ") + " (salvata " + (mappa.salvata || "?").slice(0, 16).replace("T", " ") + ")" : "nessuna"} · QR da 33 mm letto fino a ${distMax33 == null ? "–" : fmt(distMax33) + " m"}`,
+        rif ? `cartello ${rif.info.numero} nell'inquadratura: ${pc ? `a ${fmt(G.lunghezza(pc.C))} m, giro ${pc.psi == null ? "?" : Math.round(pc.psi)}° ± ${Math.round(pc.incertezzaGradi)}°, inclinazione ${pc.phi == null ? "?" : Math.round(pc.phi)}°` : perchePosa || "posa non calcolata"} · gravità ${su ? "sì" : "NO (niente DeviceOrientation: tutto più incerto)"}`
+          : "nessun cartello della mappa nell'inquadratura: solo cobalto"];
+      for (const cs of cartelliVisti) {
+        const c = G.centroQr(cs.angoli);
+        let carto = cartelli[cs.info.numero];
+        if (!carto) carto = cartelli[cs.info.numero] = { numero: cs.info.numero, el: creaPallino(), targa: creaTarga(cs.info.numero), n: null };
+        carto.visto2d = ora; carto.targa.style.display = "none";
+        disegnaPallino(carto.el, { x: c.x * k + ox, y: c.y * k + oy, stato: "cartello", numero: cs.info.numero, segno: "",
+          scheda: `<b>SEGNAPOSTO ${cs.info.numero}</b><span>${mappa && mappa.segnaposti[String(cs.info.numero)] ? "nella mappa" : "non nella mappa: rileggilo in modo Segnaposto"}</span>` });
+      }
+      const statiSerie = new Map();
+      const calcolati = [];
+      for (const l of letture.filter((x) => x.info.tipo === "pezzo")) {
+        const info = l.info, c = G.centroQr(l.angoli);
         let p = pezzi.find((q) => q.testo === l.testo);
         if (!p) { p = { id: ++progressivo, testo: l.testo, codice: info.codice, pezzo: info.pezzo, serie: info.serie, el: creaPallino() }; pezzi.push(p); }
         p.visto2d = ora;
-        // in 2D non c'è lo spazio: niente piazzola, quindi mai verde né rosso
-        const st = info.pezzo ? { stato: "cobalto", segno: "", motivo: "da verificare (in 2D la piazzola non c'è)" } : { stato: "grigio", segno: "?", motivo: "non è nella tabella" };
+        const seg = info.pezzo ? info.pezzo.segnaposto : null;
+        const latoM = ((info.pezzo && info.pezzo.latoMm) || S.latoIgnoto) / 1000;
+        const Xc = G.puntoCamera(l.angoli, F.f, cx, cy, latoM);
+        if (Xc && info.pezzo && info.pezzo.latoMm >= 30 && info.pezzo.latoMm <= 34) distMax33 = Math.max(distMax33 || 0, G.lunghezza(Xc));
+        let st;
+        if (!info.pezzo) st = { stato: "grigio", segno: "?", motivo: "non è nella tabella" };
+        else if (!M || !Xc) st = { stato: "cobalto", segno: "", motivo: perchePosa || (mappa ? "inquadra anche un cartello per sapere se è al posto" : "niente mappa dei segnaposti: falla in modo Segnaposto") };
+        else {
+          const pm = M(Xc);
+          const extra = G.erroreModoPezzo(G.lunghezza(Xc) - G.lunghezza(pc.C), G.lunghezza(G.diff(pm, mappa.segnaposti[String(rif.info.numero)].pos)), F.misurata, G.lunghezza(Xc), Xc[2] / G.lunghezza(Xc), pc.incertezzaGradi);
+          const opz = { fascia: S.fascia, fasciaExtra: extra, latoIgnoto: !info.pezzo.latoMm, profonditaIncerta: !F.misurata, motivoIncerta: F.misurata ? undefined : "focale non misurata: passa dal modo Segnaposto col cartello inquadrato" };
+          st = G.statoPezzo(seg, pm, recinti, opz);
+          if (st.stato === "verde") {
+            if (risposte[seg] == null && !domandaAperta) apriDomanda(seg);
+            const mancanti = G.viciniMancanti(seg, recinti[seg], letti, D.SEGNAPOSTI, Math.max(S.L, S.P) + S.fascia);
+            const vicini = G.viciniDaControllare(risposte[seg], mancanti);
+            if (vicini.length) st = G.statoPezzo(seg, pm, recinti, Object.assign({}, opz, { viciniMancanti: vicini }));
+            else if (G.tipoVerde(risposte[seg], mancanti) === "dichiarato") st = Object.assign({}, st, { dichiarato: true, motivo: st.motivo + " · ✓ dichiarato" });
+          }
+          const cr = recinti[seg] ? G.coordNelRecinto(recinti[seg], pm) : null;
+          righe.push(`${p.codice} → ${seg}: mappa (${pm.map((x) => fmt(x)).join("; ")})${cr ? ` · di lato ${fmt(cr.a)} m, davanti ${fmt(cr.b)} m` : ""} · fascia ${fmt(S.fascia + extra)} m · ${st.stato}`);
+        }
+        if (info.serie) { if (!statiSerie.has(l.testo)) statiSerie.set(l.testo, []); statiSerie.get(l.testo).push(st.stato); }
+        calcolati.push({ p, st, x: c.x * k + ox, y: c.y * k + oy, seg });
+      }
+      for (const { p, st: st0, x, y, seg } of calcolati) {
+        let st = st0;
+        if (p.serie) { const col = G.coloreSerie(statiSerie.get(p.testo)); if (col !== st.stato) st = { stato: col, segno: { verde: "✓", rosso: "!", giallo: "?" }[col] || "", motivo: "serie S senza n=: un colore per tutta la serie" }; }
         p.ultimoStato = st.stato;
-        disegnaPallino(p.el, { x, y, stato: st.stato, numero: info.pezzo ? info.pezzo.segnaposto : "?", segno: st.segno, scheda: schedaDi(p, st) });
+        p.el.classList.toggle("dichiarato", !!st.dichiarato);
+        disegnaPallino(p.el, { x, y, stato: st.stato, numero: seg ?? "?", segno: st.segno, scheda: schedaDi(p, st) });
       }
       for (const q of [...pezzi, ...Object.values(cartelli)]) {
         const via = !q.visto2d || ora - q.visto2d > 1200;
         q.el.style.display = via ? "none" : "";
       }
+      diagPezzo = righe.join("\n");
+      if (diagnosi) $("diagTesto").textContent = diagPezzo;
       aggiornaTesta();
     }
-    giro2d = setTimeout(leggi2d, 150);
+    giro2d = setTimeout(leggi2d, 120);
   }
   async function torcia() {
     if (!traccia) return;
@@ -819,6 +950,78 @@
     if (flusso) flusso.getTracks().forEach((t) => t.stop());
     flusso = null; traccia = null; modoAttivo = null;
     document.body.classList.remove("in-2d");
+  }
+
+  // ───────────────────────── i due modi: 📍 Segnaposto (AR) / 🔩 Pezzo (fotocamera normale) ─────────────────────────
+  function svuotaScena() {
+    for (const p of pezzi.splice(0)) { if (p.ancora && p.ancora.delete) try { p.ancora.delete(); } catch (e) { /* già andata */ } p.el.remove(); }
+    for (const k of Object.keys(cartelli)) {
+      const c = cartelli[k];
+      if (c.ancora && c.ancora.delete) try { c.ancora.delete(); } catch (e) { /* già andata */ }
+      if (c.sorgenteGiu) try { c.sorgenteGiu.cancel(); } catch (e) { /* già andata */ }
+      if (c.targa) c.targa.remove();
+      if (c.el) c.el.remove();
+      delete cartelli[k];
+    }
+    for (const a of attese.splice(0)) if (a.sorgente) try { a.sorgente.cancel(); } catch (e) { /* già andata */ }
+    osservazioni.clear();
+    allineata = false;
+  }
+  function aggiornaTastiModo() {
+    $("tastoSegnaposto").classList.toggle("scelto", modoAttivo === "ar");
+    $("tastoPezzo").classList.toggle("scelto", modoAttivo === "2d");
+    const camOk = typeof XRWebGLBinding !== "undefined" && "getCameraImage" in XRWebGLBinding.prototype;
+    $("tastoSegnaposto").disabled = !(arPossibile && camOk);
+    $("tastoTorcia").hidden = modoAttivo === "ar";
+  }
+  function vaiAPezzo() {
+    if (modoAttivo !== "ar" || !sessione) return;
+    cambio = { verso: "pezzo", t0: performance.now() };
+    salvaMappa();
+    calibra = ultimoCartelloVisto && performance.now() - ultimoCartelloVisto.t < 4000 ? Object.assign({}, ultimoCartelloVisto, { t: performance.now() }) : null;
+    sessione.end().catch(() => {});
+    // il resto in fineSessione()
+  }
+  function vaiASegnaposto() {
+    if (modoAttivo !== "2d") return;
+    cambio = { verso: "segnaposto", t0: performance.now() };
+    ferma2D();
+    svuotaScena();
+    avviaAR().then(() => avviso("Modo Segnaposto: inquadra UN cartello e ricompaiono tutte le piazzole della mappa. I pezzi letti in modo Pezzo non hanno il pallino agganciato."))
+      .catch((e) => { sessione = null; avvia2D(`La realtà aumentata non riparte (${e.message}).`); });
+  }
+
+  // ───────────────────────── la MAPPA DEI SEGNAPOSTI (localStorage: privata, niente cloud) ─────────────────────────
+  let mappa = null, allineata = false, ultimoSalvataggio = 0, ultimoCartelloVisto = null;
+  try { mappa = JSON.parse(localStorage.getItem("visione-ar-mappa") || "null"); } catch (e) { mappa = null; }
+  function salvaMappa() {
+    const buoni = Object.values(cartelli).filter((c) => c.pos && c.n && c.yPav != null && !c.dubbio);
+    if (!buoni.length) return;
+    // c'è una mappa e uno di questi cartelli ci sta dentro, ma non ci siamo ancora agganciati: aspetta
+    if (mappa && !allineata && buoni.some((c) => mappa.segnaposti[String(c.numero)])) return;
+    if (mappa && !allineata) avviso("Mappa NUOVA: i segnaposti della mappa vecchia vanno riletti.", "giallo");
+    const nuova = G.creaMappa(buoni, new Date().toISOString());
+    // se questa sessione NON si è agganciata alla mappa vecchia, le due non stanno nello stesso spazio: vince la nuova
+    if (mappa && allineata) for (const [k, v] of Object.entries(mappa.segnaposti)) if (!nuova.segnaposti[k]) nuova.segnaposti[k] = v;
+    mappa = nuova;
+    allineata = true;
+    try { localStorage.setItem("visione-ar-mappa", JSON.stringify(mappa)); } catch (e) { avviso("La mappa non si salva in questo browser.", "giallo"); }
+  }
+  /** Un cartello letto in AR: se è nella mappa, rimette tutti gli altri al loro posto. */
+  async function dallaMappa(c, frame) {
+    if (allineata || !mappa || !mappa.segnaposti[String(c.numero)]) return;
+    const mondo = G.mappaInMondo(mappa, c.numero, c.pos, c.n);
+    if (!mondo) return;
+    const rimessi = [];
+    for (const [k, v] of Object.entries(mondo)) {
+      if (String(k) === String(c.numero) || (cartelli[k] && !cartelli[k].daMappa)) continue;
+      const nuovo = cartelli[k] || (cartelli[k] = { numero: Number(k), targa: creaTarga(k), el: creaPallino() });
+      nuovo.daMappa = true; nuovo.n = v.n; nuovo.nLocale = v.n; nuovo.fonteN = "mappa"; nuovo.yPavMappa = v.yPav; nuovo.motivo = "";
+      await aggancia(nuovo, v.pos, frame);
+      rimessi.push(k);
+    }
+    allineata = true;
+    if (rimessi.length) avviso(`Dalla mappa: ricompaiono le piazzole ${rimessi.join(", ")}.`);
   }
 
   // ═════════════════════════ AVVIO ═════════════════════════
@@ -906,16 +1109,21 @@
     $("tastoPiazzola").addEventListener("click", () => { $("pannello").hidden = !$("pannello").hidden; });
     document.querySelectorAll("[data-risposta]").forEach((b) => b.addEventListener("click", () => rispondi(b.dataset.risposta)));
     $("tastoInverti").addEventListener("click", () => { capovolta = capovolta === null ? true : !capovolta; avviso(`(a mano) immagine ${capovolta ? "capovolta" : "dritta"}`, "giallo"); });
+    $("tastoPezzo").addEventListener("click", vaiAPezzo);
+    $("tastoSegnaposto").addEventListener("click", vaiASegnaposto);
+    $("tastoZoom").addEventListener("click", zoom);
+    $("tastoDettagli").addEventListener("click", () => cambiaModo(S.modo === "dettagli" ? "solo" : "dettagli"));
     $("tastoDiagnosi").addEventListener("click", () => {
       diagnosi = !diagnosi;
       $("tastoDiagnosi").classList.toggle("scelto", diagnosi);
       $("diagSvg").style.display = diagnosi ? "" : "none";
       $("diagTesto").hidden = !diagnosi;
+      if (diagnosi && modoAttivo === "2d") $("diagTesto").textContent = diagPezzo;
     });
     // i tocchi sui tasti non devono diventare "select" della realtà aumentata
     $("scena").addEventListener("beforexrselect", (e) => e.preventDefault());
     if (new URLSearchParams(location.search).get("demo") === "stati") { demoStati(); return; }
     controllaSupporto();
   });
-  window.__visione = { pezzi, cartelli, S, verso: () => capovolta, stato: () => ({ modo: modoAttivo, lettore: nomeLettore, pezzi: pezzi.length }) };
+  window.__visione = { pezzi, cartelli, S, verso: () => capovolta, mappa: () => mappa, diag: () => diagPezzo, cambioMs: () => cambioMs, modo: () => modoAttivo, stato: () => ({ modo: modoAttivo, lettore: nomeLettore, pezzi: pezzi.length }) };
 })();

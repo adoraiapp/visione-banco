@@ -76,12 +76,13 @@ body.in-2d #video { display: block; }
 #avviso[data-tipo=giallo] { border-color: var(--giallo); }
 #barra { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 6px max(6px, env(safe-area-inset-bottom)); background: rgba(0,0,0,.7);
   display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-#barra .fila { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; grid-column: 1 / -1; }
+#barra .fila { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; grid-column: 1 / -1; }
+#barra .fila.tre button { font-size: 15px; }
 #diagSvg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 #diagTesto { position: absolute; left: 0; right: 0; bottom: calc(2 * var(--tasto) + 26px); max-height: 30vh; margin: 0; padding: 6px 8px; background: rgba(0,0,0,.62); color: #e8f0ff; font: 600 11px/1.35 var(--mono); white-space: pre-wrap; max-height: 34vh; overflow: auto; border-left: 4px solid #00E5FF; }
 #barra button { font-size: 16px; padding: 4px 6px; }
 @media (orientation: landscape) and (max-height: 500px) {
-  #barra { grid-template-columns: repeat(7, 1fr); } #barra .fila { display: contents; }
+  #barra { grid-template-columns: 1fr; } #barra .fila { display: contents; }
   #fisso { font-size: 13px; padding: 4px 8px; }
 }
 #pannello { position: absolute; left: 8px; right: 8px; bottom: calc(2 * var(--tasto) + 30px); background: var(--pannello); border: 2px solid #80AAFF;
@@ -147,6 +148,10 @@ body.in-2d #video { display: block; }
   <button id="avvia" class="si" disabled>▶ Avvia</button>
   <p class="nota">La realtà aumentata parte solo da un tocco. Se il telefono non la fa, si apre il modo 2D (pallini sopra il video, senza aggancio).</p>
 
+  <h2>Due modi</h2>
+  <p><b>📍 Segnaposto</b> (realtà aumentata): inquadri i cartelli, nascono le piazzole per terra, i pallini restano agganciati. La posizione dei cartelli si salva in questo telefono (la <b>mappa dei segnaposti</b>, niente internet): la volta dopo basta inquadrare <b>un</b> cartello e ricompaiono tutte le piazzole.</p>
+  <p><b>🔩 Pezzo</b> (fotocamera normale, a fuoco): per i QR piccoli, che in realtà aumentata sono sfocati. Il pallino sta sopra al QR mentre lo vedi; diventa verde o rosso solo se nella stessa foto si vede anche un cartello. Passa da Segnaposto a Pezzo <b>col cartello inquadrato</b>: così il telefono misura la sua fotocamera. I pezzi letti in modo Pezzo non hanno il pallino agganciato.</p>
+
   <h2>Cosa vuol dire il colore</h2>
   <div class="legenda" id="legenda"></div>
 
@@ -208,11 +213,15 @@ body.in-2d #video { display: block; }
     <p class="nota">Il verso dell'immagine si decide da solo muovendo il telefono (vedi 🔧 Diagnosi). Solo per prova: <button id="tastoInverti">Inverti l'immagine a mano</button></p>
   </div>
   <div id="barra">
-    <button data-modo="solo">Solo segnaposto</button>
-    <button data-modo="dettagli">Dettagli completi</button>
+    <div class="fila tre">
+      <button id="tastoSegnaposto" title="Realtà aumentata: cartelli, piazzole, pallini agganciati">📍 Segnaposto</button>
+      <button id="tastoPezzo" title="Fotocamera normale a fuoco: QR piccoli">🔩 Pezzo</button>
+      <button id="tastoDettagli">👁 Solo segnaposto</button>
+    </div>
     <div class="fila">
       <button id="tastoDiagnosi">🔧 Diagnosi</button>
       <button id="tastoTorcia">🔦 Torcia</button>
+      <button id="tastoZoom" hidden>🔍 1×</button>
       <button id="tastoPiazzola">⚙ <span class="misuraPiazzola">4×4 m</span></button>
       <button id="tastoAzzera">Azzera</button>
       <button id="tastoEsci">Esci</button>
